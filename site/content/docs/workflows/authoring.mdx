@@ -822,7 +822,11 @@ each one and write back with `harness linear comment` and `harness linear label`
 
 - **`issues` is read-only.** It prints a JSON array, newest first: `id`,
   `identifier`, `title`, `description`, `url`, `state`, `assignee`, `labels`,
-  `created_at` and `cycle`.
+  `created_at`, `priority` and `cycle`.
+- **Priority.** Linear's scale: `1` Urgent, `2` High, `3` Medium, `4` Low, and
+  `0` for no priority. To take the most urgent first, sort with `jq`, moving
+  `0` past `4` so unprioritised issues come last:
+  `jq 'sort_by([(if .priority == 0 then 5 else .priority end), .created_at])'`.
 - **Filters.** `--state` takes a status name. `--assignee` takes `none` or an
   email address. `--label` keeps issues that have every label named, and
   `--without-label` drops issues that have any of them. Both are repeatable.
