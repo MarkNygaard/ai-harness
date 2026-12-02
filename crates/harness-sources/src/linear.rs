@@ -2532,7 +2532,7 @@ const TEAM_ISSUES_QUERY: &str = r#"
 query TeamIssues($filter: IssueFilter!, $first: Int!, $after: String) {
   issues(filter: $filter, first: $first, after: $after) {
     nodes {
-      id identifier title description url createdAt
+      id identifier title description url createdAt priority
       state { name }
       assignee { name email }
       labels(first: 20) { nodes { name parent { name } } }
@@ -2710,6 +2710,9 @@ pub struct TeamIssue {
     #[serde(skip)]
     pub label_groups: Vec<Option<String>>,
     pub created_at: Option<String>,
+    /// Linear's priority: 1 Urgent, 2 High, 3 Medium, 4 Low, 0 none. Note
+    /// that 0 sorts first in a plain ascending sort.
+    pub priority: u8,
     /// The cycle the issue is in, `None` when it is in none.
     pub cycle: Option<Cycle>,
 }
@@ -2744,6 +2747,9 @@ pub fn parse_team_issues(json: &[u8]) -> Result<(Vec<TeamIssue>, Option<String>)
         url: Option<String>,
         #[serde(default)]
         created_at: Option<String>,
+        /// A GraphQL `Float` in Linear's schema, though only 0–4 occur.
+        #[serde(default)]
+        priority: f64,
         #[serde(default)]
         state: Option<Named>,
         #[serde(default)]
@@ -2794,6 +2800,7 @@ pub fn parse_team_issues(json: &[u8]) -> Result<(Vec<TeamIssue>, Option<String>)
                     .collect(),
                 labels: labels.into_iter().map(|l| l.name).collect(),
                 created_at: n.created_at,
+                priority: n.priority.round().clamp(0.0, 4.0) as u8,
                 cycle: n.cycle.map(Cycle::from),
             }
         })
@@ -3597,6 +3604,7 @@ mod tests {
             labels: labels.iter().map(|l| l.to_string()).collect(),
             label_groups: vec![None; labels.len()],
             created_at: None,
+            priority: 0,
             cycle: None,
         };
         assert!(q.keeps(&issue(&[])));
@@ -3758,8 +3766,9 @@ mod tests {
         let json = br#"{"data":{"issues":{
             "nodes":[{"id":"i-1","identifier":"ECOM-7","title":"Fix it","description":"Body",
               "url":"https://linear.app/x/issue/ECOM-7","createdAt":"2026-11-01T00:00:00Z",
-              "state":{"name":"Todo"},"assignee":null,
-              "labels":{"nodes":[{"name":"bug","parent":null},{"name":"ready","parent":{"name":"harness"}}]}}],
+              "priority":2,"state":{"name":"Todo"},"assignee":null,
+              "labels":{"nodes":[{"name":"bug","parent":null},{"name":"ready","parent":{"name":"harness"}}]}},
+             {"id":"i-2","identifier":"ECOM-8","title":"No priority"}],
             "pageInfo":{"hasNextPage":true,"endCursor":"c-1"}}}}"#;
         let (issues, next) = parse_team_issues(json).unwrap();
         assert_eq!(next.as_deref(), Some("c-1"));
@@ -3767,9 +3776,13 @@ mod tests {
         assert_eq!(issues[0].labels, vec!["bug", "ready"]);
         assert_eq!(issues[0].label_groups, vec![None, Some("harness".into())]);
         assert_eq!(issues[0].state.as_deref(), Some("Todo"));
-        // The group list is for filtering, not for printing.
+        assert_eq!(issues[0].priority, 2);
+        // An issue without one reads as 0, Linear's "no priority".
+        assert_eq!(issues[1].priority, 0);
+        // The group list is for filtering, not for printing; the priority is.
         let printed = serde_json::to_value(&issues[0]).unwrap();
         assert!(printed.get("label_groups").is_none());
+        assert_eq!(printed["priority"], 2);
 
         let last = br#"{"data":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":"c-9"}}}}"#;
         assert_eq!(parse_team_issues(last).unwrap().1, None);
