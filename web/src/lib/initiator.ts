@@ -15,6 +15,9 @@ const SOURCE_LABELS: Record<string, string> = {
   schedule: "on a schedule",
   "linear-webhook": "delegated in Linear",
   "linear-poller": "moved into a Linear column",
+  webhook: "by a webhook",
+  improvements: "by an improvement review",
+  facts: "to learn from failed runs",
   // Rows written before the source was split out of `triggered_by`.
   linear: "from Linear",
 };
@@ -102,4 +105,21 @@ export function parseInitiator(
 export function sourceLabel(source: string | null | undefined): string | null {
   if (!source) return null;
   return SOURCE_LABELS[source] ?? null;
+}
+
+/**
+ * Sources where nobody started the run: a trigger or the harness itself did.
+ * Runs from these show what started them where others show a person.
+ */
+const AUTOMATIC_SOURCES = new Set([
+  "schedule",
+  "linear-poller",
+  "webhook",
+  "improvements",
+  "facts",
+]);
+
+/** Whether a run from `source` was started by the harness, not a person. */
+export function isAutomatic(source: string | null | undefined): boolean {
+  return !!source && AUTOMATIC_SOURCES.has(source);
 }

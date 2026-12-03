@@ -1,10 +1,10 @@
 import { RUN_STATUS_VARIANT } from "@/components/runflow/format";
 import { useMemo, useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { Link, useParams, useNavigate } from "react-router-dom";
 import { ReactFlowProvider } from "@xyflow/react";
 import { Info } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
-import { PersonBadge } from "@/components/PersonBadge";
+import { StartedBy, useStartedByText } from "@/components/StartedBy";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -22,7 +22,6 @@ import { WorkflowReport } from "@/components/report/WorkflowReport";
 import { RunScreenshots } from "@/components/runs/RunScreenshots";
 import { useCancelRun, useRerunRun, useRunView } from "@/lib/runs";
 import { useRunScreenshots } from "@/lib/screenshots";
-import { parseInitiator, sourceLabel } from "@/lib/initiator";
 import { parseWorkflowVerdict, useWorkflowUi } from "@/lib/report";
 type Panel = "graph" | "overview" | "report" | "screenshots";
 
@@ -47,6 +46,11 @@ export function RunDetailPage() {
   // Kept as the run ends, so the tab appears once there is something to show,
   // or something that was shown and has since expired.
   const shots = useRunScreenshots(id, run.live).data;
+  const startedBy = useStartedByText(
+    run.triggerActor,
+    run.triggerSource,
+    run.triggerId,
+  );
   const hasShots =
     !!shots && (shots.screenshots.length > 0 || shots.expired != null);
 
@@ -61,7 +65,11 @@ export function RunDetailPage() {
           <Badge variant={RUN_STATUS_VARIANT[run.status] ?? "default"}>
             {run.status}
           </Badge>
-          <PersonBadge actor={run.triggerActor} source={run.triggerSource} />
+          <StartedBy
+            actor={run.triggerActor}
+            source={run.triggerSource}
+            triggerId={run.triggerId}
+          />
           {run.live && (
             <span className="flex items-center gap-1.5 text-xs text-status-running">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-status-running" />
@@ -136,17 +144,19 @@ export function RunDetailPage() {
                 {/* Spelled out here rather than left to the header's circle:
                     initials identify nobody on their own, and this panel is
                     where someone comes to find out. */}
-                <Field
-                  label="Started by"
-                  value={
-                    [
-                      parseInitiator(run.triggerActor)?.label,
-                      sourceLabel(run.triggerSource),
-                    ]
-                      .filter(Boolean)
-                      .join(" · ") || "—"
-                  }
-                />
+                <dt className="text-muted-foreground">Started by</dt>
+                <dd className="truncate">
+                  {startedBy.href ? (
+                    <Link
+                      to={startedBy.href}
+                      className="underline-offset-2 hover:underline"
+                    >
+                      {startedBy.text}
+                    </Link>
+                  ) : (
+                    startedBy.text
+                  )}
+                </dd>
               </dl>
               <Separator />
               <div className="min-h-0 flex-1 overflow-y-auto p-4">

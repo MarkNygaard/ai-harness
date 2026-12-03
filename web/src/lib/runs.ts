@@ -656,6 +656,8 @@ export interface RunView {
   triggerActor: string | null;
   /** Which door the run came in through; null on rows predating attribution. */
   triggerSource: string | null;
+  /** The trigger that started the run, when one did. */
+  triggerId: string | null;
 }
 
 /**
@@ -817,6 +819,7 @@ function useRunViewMemo(
       // events, not who asked — so this stays null until the detail arrives.
       triggerActor: d?.trigger_actor ?? null,
       triggerSource: d?.trigger_source ?? null,
+      triggerId: d?.trigger_id ?? null,
     };
   }, [d, state, liveTerminal, keepKnown, id]);
 }

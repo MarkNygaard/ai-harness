@@ -74,6 +74,11 @@ export interface RunSummary {
    */
   trigger_actor: string | null;
   /**
+   * The trigger (Linear trigger, webhook or schedule) that started the run,
+   * when one did. Null when a person or another part of the harness did.
+   */
+  trigger_id?: string | null;
+  /**
    * Their harness account id. Null when the person has no account here (a
    * colleague who works only in Linear); `trigger_actor` still names them.
    */

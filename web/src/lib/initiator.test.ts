@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseInitiator, sourceLabel } from "./initiator";
+import { isAutomatic, parseInitiator, sourceLabel } from "./initiator";
 
 describe("parseInitiator", () => {
   it("reads a name and address written the way the server writes them", () => {
@@ -89,5 +89,37 @@ describe("sourceLabel", () => {
   it("says nothing for a source it does not know", () => {
     expect(sourceLabel(null)).toBeNull();
     expect(sourceLabel("carrier-pigeon")).toBeNull();
+  });
+});
+
+describe("runs nobody started", () => {
+  it("label every source a trigger or the harness uses", () => {
+    expect(sourceLabel("webhook")).toBe("by a webhook");
+    expect(sourceLabel("improvements")).toBe("by an improvement review");
+    expect(sourceLabel("facts")).toBe("to learn from failed runs");
+  });
+
+  it("are told apart from runs a person started", () => {
+    for (const s of [
+      "schedule",
+      "linear-poller",
+      "webhook",
+      "improvements",
+      "facts",
+    ]) {
+      expect(isAutomatic(s)).toBe(true);
+    }
+    // Delegating in Linear is a person's act, and names them.
+    for (const s of [
+      "ui",
+      "mcp",
+      "chat",
+      "linear-webhook",
+      null,
+      undefined,
+      "x",
+    ]) {
+      expect(isAutomatic(s)).toBe(false);
+    }
   });
 });

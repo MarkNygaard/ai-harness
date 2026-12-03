@@ -2523,6 +2523,7 @@ mod tests {
             run: harness_persist::RunSummary {
                 trigger_source: None,
                 trigger_actor: None,
+                trigger_id: None,
                 triggered_by: None,
                 id: "r1".into(),
                 workflow_name: "idea-to-pr".into(),
