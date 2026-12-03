@@ -889,6 +889,14 @@ harness linear move-state --issue ECOM-12 --state Backlog --cycle none
   `{ "number", "starts_at", "ends_at" }`, or `null` when the issue is in no
   cycle. `issues --cycle current` (or `next`, `none`, a number) lists only
   the issues in that cycle.
+- **Assigning.** `harness linear assign --issue ECOM-12 --assignee
+  ana@example.com` puts the issue under that person's My issues; `--assignee
+  none` clears it. The email has to belong to an active member of the
+  workspace, or the step fails and nothing changes. `issue` prints the current
+  `assignee` (an email, or `null`), so a step can check before it changes it.
+  Any step in the run can assign, including an agent step that reads text
+  someone else wrote, such as an issue. Where you can, decide who gets an
+  issue in a `bash` step with a fixed rule, and assign from there.
 
 ## Saved steps
 

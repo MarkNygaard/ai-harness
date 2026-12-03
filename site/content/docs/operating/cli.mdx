@@ -94,9 +94,10 @@ node.
 | `create-sub-issue` | File a sub-issue under an epic, in the epic's own team. |
 | `move-state` | Move an issue to a workflow state. `--cycle` sets its cycle in the same update. |
 | `update` | Replace an issue's description, set its cycle, or both. Nothing else changes. See [Refining issues](/docs/workflows/authoring#refining-issues). |
+| `assign` | Set who an issue is assigned to with `--assignee <email>`, or clear it with `--assignee none`. The email must belong to an active member of the project's Linear workspace; otherwise nothing changes. Linear shows the harness app as making the change. Prints the issue and its new assignee as JSON. |
 | `comment` | Comment on an issue. The epic ledger. |
 | `comments` | Print every comment on an issue as JSON, oldest first. Read-only. |
-| `issue` | Print one issue's team, state, parent, labels, cycle, and what blocks it or it blocks (`blocked_by`, `blocks`) as JSON. |
+| `issue` | Print one issue's team, state, assignee (email), parent, labels, cycle, and what blocks it or it blocks (`blocked_by`, `blocks`) as JSON. |
 | `issues` | Print a team's issues as JSON, filtered by status, assignee, labels and cycle. Read-only. See [Triaging issues](/docs/workflows/authoring#triaging-issues). |
 | `label` | Add or remove an issue's labels by name. Existing labels only. |
 | `children` | Print an epic's sub-issues as JSON, in board order. |

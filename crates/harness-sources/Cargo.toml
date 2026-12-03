@@ -11,3 +11,8 @@ reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+# A stand-in Linear for tests of a whole operation (lookups and the write).
+axum = { workspace = true }
+tokio = { workspace = true }

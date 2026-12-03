@@ -235,6 +235,16 @@ pub enum LinearAction {
         #[arg(long)]
         cycle: Option<String>,
     },
+    /// Set who an issue is assigned to, by their Linear email, or clear it
+    /// with `none`. Prints the issue and its new assignee as JSON
+    Assign {
+        /// The issue's id or identifier, e.g. ECOM-12
+        #[arg(long)]
+        issue: String,
+        /// A workspace member's email, or `none`
+        #[arg(long)]
+        assignee: String,
+    },
     /// Comment on an issue — the epic ledger
     Comment {
         #[arg(long)]
@@ -1697,6 +1707,31 @@ mod tests {
         .is_ok());
     }
 
+    /// `harness linear assign --issue ECOM-12 --assignee <email|none>`.
+    #[test]
+    fn cli_parses_linear_assign() {
+        let cli = Cli::try_parse_from([
+            "harness",
+            "linear",
+            "assign",
+            "--issue",
+            "ECOM-12",
+            "--assignee",
+            "ana@example.com",
+        ])
+        .expect("linear assign should parse");
+        assert!(matches!(
+            cli.command,
+            Command::Linear {
+                action: LinearAction::Assign { ref issue, ref assignee }
+            } if issue == "ECOM-12" && assignee == "ana@example.com"
+        ));
+        assert!(
+            Cli::try_parse_from(["harness", "linear", "assign", "--issue", "ECOM-12"]).is_err(),
+            "the assignee is required; `none` clears it"
+        );
+    }
+
     /// `harness title "<text>"` renames the run a step belongs to.
     #[test]
     fn cli_parses_title() {
@@ -2112,6 +2147,9 @@ async fn run_linear_action(action: LinearAction) -> anyhow::Result<String> {
                 (inline, file) => Some(markdown_arg(inline, file, "description")?),
             };
             harness_server::linear_cli::update(&issue, body.as_deref(), cycle.as_deref()).await
+        }
+        LinearAction::Assign { issue, assignee } => {
+            harness_server::linear_cli::assign(&issue, &assignee).await
         }
         LinearAction::Comment {
             issue,
