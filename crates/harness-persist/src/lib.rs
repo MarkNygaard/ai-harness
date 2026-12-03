@@ -134,6 +134,10 @@ pub struct RunSummary {
     pub trigger_source: Option<String>,
     /// The initiator as a human reads them, when one is known.
     pub trigger_actor: Option<String>,
+    /// The trigger (Linear trigger, webhook or schedule) that started the
+    /// run, when one did. With no person behind a run, this is who to name.
+    #[sqlx(default)]
+    pub trigger_id: Option<String>,
 }
 
 /// Who set a run in motion, stamped at start time (borrowed for binding).
@@ -1449,7 +1453,7 @@ impl RunStore {
                     r.node_count, r.recorded_at,
                     MIN(n.started_at) AS started_at, MAX(n.ended_at) AS ended_at,
                     r.ab_pair_id, r.ab_arm, r.ab_label, r.triggered_by,
-                    r.trigger_source, r.trigger_actor
+                    r.trigger_source, r.trigger_actor, r.trigger_id
              FROM harness_workflow_runs r
              LEFT JOIN harness_run_nodes n ON n.run_id = r.id
              GROUP BY r.id
@@ -1473,7 +1477,7 @@ impl RunStore {
                     r.node_count, r.recorded_at,
                     MIN(n.started_at) AS started_at, MAX(n.ended_at) AS ended_at,
                     r.ab_pair_id, r.ab_arm, r.ab_label, r.triggered_by,
-                    r.trigger_source, r.trigger_actor
+                    r.trigger_source, r.trigger_actor, r.trigger_id
              FROM harness_workflow_runs r
              LEFT JOIN harness_run_nodes n ON n.run_id = r.id
              WHERE r.project = $1
@@ -1552,7 +1556,7 @@ impl RunStore {
                     r.node_count, r.recorded_at,
                     MIN(n.started_at) AS started_at, MAX(n.ended_at) AS ended_at,
                     r.ab_pair_id, r.ab_arm, r.ab_label, r.triggered_by,
-                    r.trigger_source, r.trigger_actor
+                    r.trigger_source, r.trigger_actor, r.trigger_id
              FROM harness_workflow_runs r
              LEFT JOIN harness_run_nodes n ON n.run_id = r.id
              WHERE lower(r.title) = lower($1) OR r.title ILIKE $2 || ' %'
@@ -1575,7 +1579,7 @@ impl RunStore {
                     r.node_count, r.recorded_at,
                     MIN(n.started_at) AS started_at, MAX(n.ended_at) AS ended_at,
                     r.ab_pair_id, r.ab_arm, r.ab_label, r.triggered_by,
-                    r.trigger_source, r.trigger_actor
+                    r.trigger_source, r.trigger_actor, r.trigger_id
              FROM harness_workflow_runs r
              LEFT JOIN harness_run_nodes n ON n.run_id = r.id
              WHERE r.ab_pair_id = $1
@@ -1625,7 +1629,7 @@ impl RunStore {
                     r.node_count, r.recorded_at,
                     MIN(n.started_at) AS started_at, MAX(n.ended_at) AS ended_at,
                     r.ab_pair_id, r.ab_arm, r.ab_label, r.triggered_by,
-                    r.trigger_source, r.trigger_actor
+                    r.trigger_source, r.trigger_actor, r.trigger_id
              FROM harness_workflow_runs r
              LEFT JOIN harness_run_nodes n ON n.run_id = r.id
              WHERE r.project IS NULL OR btrim(r.project) = ''
@@ -1751,7 +1755,7 @@ impl RunStore {
                     r.node_count, r.recorded_at,
                     MIN(n.started_at) AS started_at, MAX(n.ended_at) AS ended_at,
                     r.ab_pair_id, r.ab_arm, r.ab_label, r.triggered_by,
-                    r.trigger_source, r.trigger_actor
+                    r.trigger_source, r.trigger_actor, r.trigger_id
              FROM harness_workflow_runs r
              LEFT JOIN harness_run_nodes n ON n.run_id = r.id
              WHERE r.id = $1

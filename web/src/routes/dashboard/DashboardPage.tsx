@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { AppShell } from "@/components/AppShell";
 import { MetricsPanel } from "@/components/dashboard/MetricsPanel";
 import { SubscriptionsRow } from "@/components/dashboard/SubscriptionsRow";
-import { PersonBadge } from "@/components/PersonBadge";
+import { StartedBy } from "@/components/StartedBy";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { PERIODS, type Period } from "@/lib/dashboard-metrics";
@@ -283,9 +283,10 @@ function TaskRow({ task, divider }: { task: Task; divider: boolean }) {
           >
             {/* Over the label's left edge, above it, ringed so the overlap
                 reads as one person on one run rather than a clipped circle. */}
-            <PersonBadge
+            <StartedBy
               actor={r.trigger_actor}
               source={r.trigger_source}
+              triggerId={r.trigger_id}
               size="sm"
               className="relative z-10 -mr-1.5 ring-2 ring-background"
             />

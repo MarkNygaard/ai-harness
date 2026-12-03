@@ -1978,6 +1978,7 @@ mod tests {
                 triggered_by: None,
                 trigger_source: None,
                 trigger_actor: None,
+                trigger_id: None,
                 id: "r1".into(),
                 workflow_name: "idea-to-pr".into(),
                 title: None,
