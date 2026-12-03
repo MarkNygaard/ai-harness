@@ -432,6 +432,7 @@ query IssueContext($id: String!) {
     project { id }
     state { id name }
     delegate { id }
+    assignee { email }
     parent { id identifier }
     labels { nodes { name } }
     cycle { id number startsAt endsAt }
@@ -1236,6 +1237,8 @@ pub struct IssueContext {
     pub state_name: Option<String>,
     /// The agent user delegated to this issue, if any.
     pub delegate_id: Option<String>,
+    /// The email of the person the issue is assigned to, if anyone.
+    pub assignee: Option<String>,
     /// The epic this is a piece of, if it is one.
     ///
     /// The supervisor fires on a *sub-issue* and has to reach its epic — to
@@ -1572,6 +1575,8 @@ pub fn parse_issue_context(json: &[u8]) -> Result<IssueContext, LinearError> {
         #[serde(default)]
         delegate: Option<IdRef>,
         #[serde(default)]
+        assignee: Option<EmailRef>,
+        #[serde(default)]
         parent: Option<NamedRef>,
         #[serde(default)]
         labels: Option<Conn<IssueLabelNode>>,
@@ -1587,6 +1592,11 @@ pub fn parse_issue_context(json: &[u8]) -> Result<IssueContext, LinearError> {
         id: String,
         #[serde(default)]
         identifier: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct EmailRef {
+        #[serde(default)]
+        email: Option<String>,
     }
     #[derive(Deserialize)]
     struct StateRef {
@@ -1607,6 +1617,7 @@ pub fn parse_issue_context(json: &[u8]) -> Result<IssueContext, LinearError> {
         state_id: issue.state.as_ref().map(|s| s.id.clone()),
         state_name: issue.state.and_then(|s| s.name),
         delegate_id: issue.delegate.map(|d| d.id),
+        assignee: issue.assignee.and_then(|a| a.email),
         parent_identifier: parent.as_ref().and_then(|p| p.identifier.clone()),
         parent_id: parent.map(|p| p.id),
         labels: issue
@@ -1869,6 +1880,9 @@ const _: () = assert!(REQUEST_TIMEOUT.as_secs() > 0 && REQUEST_TIMEOUT.as_secs()
 pub struct LinearClient {
     http: reqwest::Client,
     auth: LinearAuth,
+    /// Linear's GraphQL endpoint; another only in tests (see
+    /// [`Self::with_endpoint`]).
+    endpoint: String,
 }
 
 impl LinearClient {
@@ -1889,13 +1903,21 @@ impl LinearClient {
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
             auth,
+            endpoint: LINEAR_GRAPHQL_URL.to_string(),
         }
+    }
+
+    /// Send GraphQL to `url` instead of Linear: a stand-in, for tests that
+    /// need a whole operation (lookups and the write) rather than one parse.
+    pub fn with_endpoint(mut self, url: impl Into<String>) -> Self {
+        self.endpoint = url.into();
+        self
     }
 
     async fn post(&self, body: serde_json::Value) -> Result<Vec<u8>, LinearError> {
         let resp = self
             .http
-            .post(LINEAR_GRAPHQL_URL)
+            .post(&self.endpoint)
             .header(reqwest::header::AUTHORIZATION, self.auth.header_value())
             .json(&body)
             .send()
@@ -2542,6 +2564,15 @@ query TeamIssues($filter: IssueFilter!, $first: Int!, $after: String) {
   }
 }"#;
 
+// Workspace members with one email, deactivated ones included so a refusal can
+// say which it is. Linear matches emails case-insensitively; so does this.
+const USERS_BY_EMAIL_QUERY: &str = r#"
+query UsersByEmail($email: String!) {
+  users(filter: { email: { eqIgnoreCase: $email } }, includeDisabled: true, first: 5) {
+    nodes { id email active }
+  }
+}"#;
+
 // An issue's team and current labels, by id or `ECOM-12` identifier — what
 // adding and removing labels needs to know first.
 const ISSUE_LABELS_QUERY: &str = r#"
@@ -2949,6 +2980,166 @@ impl LinearClient {
         });
         pick_label(&self.post(body).await?, team_id)
     }
+
+    /// The workspace member with `email`, active or not; `None` when there is
+    /// nobody with it (read).
+    pub async fn user_by_email(&self, email: &str) -> Result<Option<LinearUser>, LinearError> {
+        let body = serde_json::json!({
+            "query": USERS_BY_EMAIL_QUERY,
+            "variables": { "email": email.trim() },
+        });
+        parse_user_by_email(&self.post(body).await?, email)
+    }
+
+    /// Set an issue's assignee, or clear it with `None` (write).
+    pub async fn set_assignee(
+        &self,
+        issue_id: &str,
+        user_id: Option<&str>,
+    ) -> Result<(), LinearError> {
+        let body = serde_json::json!({
+            "query": "mutation($id:String!,$a:String){ issueUpdate(id:$id, input:{assigneeId:$a}){ success } }",
+            "variables": { "id": issue_id, "a": user_id },
+        });
+        expect_mutation_success(&self.post(body).await?, "issueUpdate")
+    }
+
+    /// Assign `issue` (an id or identifier) to the member with an email, or to
+    /// nobody. Every lookup comes before the write, so an unknown issue or
+    /// person, or a deactivated one, changes nothing.
+    pub async fn assign(&self, issue: &str, who: &Assignee) -> Result<Assigned, AssignError> {
+        let found = self.issue_labels(issue).await.map_err(AssignError::Issue)?;
+        let user = match who {
+            Assignee::Nobody => None,
+            Assignee::Email(email) => {
+                let user = self
+                    .user_by_email(email)
+                    .await
+                    .map_err(AssignError::Linear)?
+                    .ok_or_else(|| AssignError::UnknownUser(email.trim().to_string()))?;
+                if !user.active {
+                    return Err(AssignError::Deactivated(user.email));
+                }
+                Some(user)
+            }
+        };
+        self.set_assignee(&found.id, user.as_ref().map(|u| u.id.as_str()))
+            .await
+            .map_err(AssignError::Linear)?;
+        Ok(Assigned {
+            issue: found.identifier,
+            assignee: user.map(|u| u.email),
+        })
+    }
+}
+
+/// Who an issue is assigned to by [`LinearClient::assign`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Assignee {
+    /// A workspace member, by email.
+    Email(String),
+    /// Nobody: the assignee is cleared.
+    Nobody,
+}
+
+impl Assignee {
+    /// `none` (any case) clears; anything else is an email.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        let v = value.trim();
+        if v.is_empty() {
+            return Err("name an assignee: an email address, or `none` to clear it".into());
+        }
+        if v.eq_ignore_ascii_case("none") {
+            return Ok(Self::Nobody);
+        }
+        if !v.contains('@') {
+            return Err(format!(
+                "`{v}` is not an email address; give the person's Linear email, or `none`"
+            ));
+        }
+        Ok(Self::Email(v.to_string()))
+    }
+}
+
+/// What [`LinearClient::assign`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Assigned {
+    /// The issue's identifier, e.g. `ECOM-12`.
+    pub issue: String,
+    /// The new assignee's email; `None` when it was cleared.
+    pub assignee: Option<String>,
+}
+
+/// Why [`LinearClient::assign`] changed nothing.
+#[derive(Debug)]
+pub enum AssignError {
+    /// The issue couldn't be read (unknown, or not in this workspace).
+    Issue(LinearError),
+    /// Nobody in the workspace has this email.
+    UnknownUser(String),
+    /// The member with this email is deactivated.
+    Deactivated(String),
+    /// A lookup or the write failed at Linear.
+    Linear(LinearError),
+}
+
+impl std::fmt::Display for AssignError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Issue(e) => write!(f, "{}", e.0),
+            Self::UnknownUser(email) => write!(
+                f,
+                "nobody in this Linear workspace has the email {email}; nothing was changed"
+            ),
+            Self::Deactivated(email) => write!(
+                f,
+                "{email} is deactivated in Linear, so can't be assigned; nothing was changed"
+            ),
+            Self::Linear(e) => write!(f, "{}", e.0),
+        }
+    }
+}
+
+/// A workspace member, as [`LinearClient::user_by_email`] finds them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinearUser {
+    pub id: String,
+    pub email: String,
+    pub active: bool,
+}
+
+/// The member with `email` out of a [`USERS_BY_EMAIL_QUERY`] answer. An
+/// active member wins over a deactivated one with the same email.
+pub fn parse_user_by_email(json: &[u8], email: &str) -> Result<Option<LinearUser>, LinearError> {
+    #[derive(Deserialize)]
+    struct Data {
+        users: Conn<Node>,
+    }
+    #[derive(Deserialize)]
+    struct Node {
+        id: String,
+        #[serde(default)]
+        email: Option<String>,
+        #[serde(default)]
+        active: bool,
+    }
+    let data: Data = gql_data(json)?;
+    let wanted = email.trim();
+    let mut matches: Vec<LinearUser> = data
+        .users
+        .nodes
+        .into_iter()
+        .filter_map(|n| {
+            let e = n.email?;
+            e.eq_ignore_ascii_case(wanted).then_some(LinearUser {
+                id: n.id,
+                email: e,
+                active: n.active,
+            })
+        })
+        .collect();
+    matches.sort_by_key(|u| !u.active);
+    Ok(matches.into_iter().next())
 }
 
 /// How many issues [`LinearClient::team_issues`] looks at before giving up on
@@ -3398,6 +3589,143 @@ mod tests {
         assert!(parse_team_projects(br#"{"data":{"team":null}}"#)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn the_issue_context_reads_the_assignees_email() {
+        let json = br#"{"data":{"issue":{"assignee":{"email":"ana@example.com"}}}}"#;
+        assert_eq!(
+            parse_issue_context(json).unwrap().assignee.as_deref(),
+            Some("ana@example.com")
+        );
+        let none = br#"{"data":{"issue":{"assignee":null}}}"#;
+        assert_eq!(parse_issue_context(none).unwrap().assignee, None);
+    }
+
+    #[test]
+    fn an_assignee_is_an_email_or_none() {
+        assert_eq!(Assignee::parse(" None "), Ok(Assignee::Nobody));
+        assert_eq!(
+            Assignee::parse("ana@example.com"),
+            Ok(Assignee::Email("ana@example.com".into()))
+        );
+        assert!(Assignee::parse("").is_err());
+        assert!(Assignee::parse("ana").unwrap_err().contains("not an email"));
+    }
+
+    #[test]
+    fn the_user_lookup_matches_the_email_and_prefers_an_active_member() {
+        let json = br#"{"data":{"users":{"nodes":[
+            {"id":"u-old","email":"Ana@Example.com","active":false},
+            {"id":"u-ana","email":"ana@example.com","active":true},
+            {"id":"u-other","email":"anna@example.com","active":true}]}}}"#;
+        let found = parse_user_by_email(json, "ANA@example.com")
+            .unwrap()
+            .unwrap();
+        assert_eq!((found.id.as_str(), found.active), ("u-ana", true));
+        let empty = br#"{"data":{"users":{"nodes":[]}}}"#;
+        assert_eq!(parse_user_by_email(empty, "x@example.com").unwrap(), None);
+    }
+
+    /// A stand-in Linear holding one issue and three members, recording every
+    /// assignee write.
+    async fn fake_linear() -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>,
+    ) {
+        use std::sync::{Arc, Mutex};
+        let writes: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let seen = writes.clone();
+        let app = axum::Router::new().route(
+            "/graphql",
+            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let seen = seen.clone();
+                async move {
+                    let q = body["query"].as_str().unwrap_or_default();
+                    let vars = &body["variables"];
+                    let data = if q.contains("IssueLabels") {
+                        if vars["id"] == "ECOM-12" {
+                            serde_json::json!({ "issue": {
+                                "id": "i-12", "identifier": "ECOM-12",
+                                "team": { "id": "t-1" }, "labels": { "nodes": [] } } })
+                        } else {
+                            serde_json::json!({ "issue": null })
+                        }
+                    } else if q.contains("UsersByEmail") {
+                        let users = [
+                            ("u-ana", "ana@example.com", true),
+                            ("u-bo", "bo@example.com", true),
+                            ("u-gone", "gone@example.com", false),
+                        ];
+                        let wanted = vars["email"].as_str().unwrap_or_default();
+                        let nodes: Vec<_> = users
+                            .iter()
+                            .filter(|(_, e, _)| e.eq_ignore_ascii_case(wanted))
+                            .map(|(id, e, a)| serde_json::json!({ "id": id, "email": e, "active": a }))
+                            .collect();
+                        serde_json::json!({ "users": { "nodes": nodes } })
+                    } else if q.contains("assigneeId") {
+                        seen.lock()
+                            .unwrap()
+                            .push(vars["a"].as_str().map(str::to_string));
+                        serde_json::json!({ "issueUpdate": { "success": true } })
+                    } else {
+                        serde_json::json!({})
+                    };
+                    axum::Json(serde_json::json!({ "data": data }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{addr}/graphql"), writes)
+    }
+
+    #[tokio::test]
+    async fn an_issue_is_assigned_reassigned_and_cleared_and_a_bad_email_changes_nothing() {
+        let (url, writes) = fake_linear().await;
+        let c = LinearClient::new("k").with_endpoint(url);
+        let email = |e: &str| Assignee::Email(e.into());
+
+        let a = c
+            .assign("ECOM-12", &email("ana@example.com"))
+            .await
+            .unwrap();
+        assert_eq!(
+            a,
+            Assigned {
+                issue: "ECOM-12".into(),
+                assignee: Some("ana@example.com".into())
+            }
+        );
+        let b = c.assign("ECOM-12", &email("BO@example.com")).await.unwrap();
+        assert_eq!(b.assignee.as_deref(), Some("bo@example.com"));
+        let cleared = c.assign("ECOM-12", &Assignee::Nobody).await.unwrap();
+        assert_eq!(cleared.assignee, None);
+        assert_eq!(
+            *writes.lock().unwrap(),
+            vec![Some("u-ana".to_string()), Some("u-bo".to_string()), None]
+        );
+
+        // Refused before any write.
+        let unknown = c
+            .assign("ECOM-12", &email("who@example.com"))
+            .await
+            .unwrap_err();
+        assert!(matches!(unknown, AssignError::UnknownUser(_)));
+        assert!(unknown.to_string().contains("nothing was changed"));
+        let gone = c
+            .assign("ECOM-12", &email("gone@example.com"))
+            .await
+            .unwrap_err();
+        assert!(matches!(gone, AssignError::Deactivated(_)));
+        let no_issue = c
+            .assign("ECOM-99", &email("ana@example.com"))
+            .await
+            .unwrap_err();
+        assert!(matches!(no_issue, AssignError::Issue(_)));
+        assert_eq!(writes.lock().unwrap().len(), 3, "no write after a refusal");
     }
 
     #[test]

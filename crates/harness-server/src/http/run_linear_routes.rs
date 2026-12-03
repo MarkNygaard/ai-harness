@@ -545,6 +545,60 @@ pub async fn move_state(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct AssignRequest {
+    /// The issue's id or identifier (`ECOM-12`).
+    pub issue: String,
+    /// A workspace member's email, or `none` to clear the assignee.
+    pub assignee: String,
+}
+
+/// `POST /api/run/linear/assign` — set an issue's assignee by email, or clear
+/// it with `none`. The change is the harness app's, like every write here.
+///
+/// Every lookup comes before the write (see `LinearClient::assign`), so an
+/// unknown issue, an unknown email or a deactivated member changes nothing.
+pub async fn assign(
+    Extension(state): Extension<Arc<RunsState>>,
+    headers: HeaderMap,
+    Json(req): Json<AssignRequest>,
+) -> Response {
+    use harness_sources::linear::{AssignError, Assignee};
+    let g = match grant(&headers) {
+        Ok(g) => g,
+        Err((s, m)) => return err(s, m),
+    };
+    let who = match Assignee::parse(&req.assignee) {
+        Ok(w) => w,
+        Err(m) => return err(StatusCode::BAD_REQUEST, m),
+    };
+    let c = match client(&state, &g).await {
+        Ok(c) => c,
+        Err((s, m)) => return err(s, m),
+    };
+    match c.assign(&req.issue, &who).await {
+        Ok(done) => {
+            tracing::info!(
+                run_id = %g.run_id,
+                "linear: assigned {} to {}",
+                done.issue,
+                done.assignee.as_deref().unwrap_or("nobody")
+            );
+            Json(done).into_response()
+        }
+        Err(e) => {
+            let status = match &e {
+                AssignError::Issue(_) => StatusCode::NOT_FOUND,
+                AssignError::UnknownUser(_) | AssignError::Deactivated(_) => {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                }
+                AssignError::Linear(_) => UPSTREAM_FAILED,
+            };
+            err(status, e.to_string())
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
 pub struct UpdateRequest {
     /// The issue's id or identifier (`ECOM-12`).
     pub issue: String,

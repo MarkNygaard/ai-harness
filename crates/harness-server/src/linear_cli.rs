@@ -171,6 +171,18 @@ pub async fn update(
     .await
 }
 
+/// Set an issue's assignee by email, or clear it with `none`. Prints the
+/// issue and its new assignee as JSON.
+pub async fn assign(issue_id: &str, assignee: &str) -> Result<String, String> {
+    // Checked here too, so a typo fails before the harness is asked.
+    harness_sources::linear::Assignee::parse(assignee)?;
+    ask(
+        "/api/run/linear/assign",
+        &serde_json::json!({ "issue": issue_id, "assignee": assignee.trim() }),
+    )
+    .await
+}
+
 /// Append to an issue — the epic ledger is comments on the epic.
 pub async fn comment(issue_id: &str, body_md: &str) -> Result<String, String> {
     if body_md.trim().is_empty() {
