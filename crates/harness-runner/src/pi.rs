@@ -136,7 +136,15 @@ pub struct PiAgent {
     idle_timeout: Duration,
     /// Optional `omp` plugin dirs (e.g. pi-web-access), loaded via `--plugin-dir`.
     plugin_dirs: Vec<String>,
+    /// How long to wait before each retry of a run that never reached the
+    /// model (see [`never_reached_model`]); one entry per retry.
+    empty_retry_delays: Vec<Duration>,
 }
+
+/// Waits before retrying a run that never reached the model: two retries,
+/// spread out, since what causes it (a provider blip, a dropped connection
+/// before the first token) usually passes within a few minutes.
+const EMPTY_RETRY_DELAYS_SECS: [u64; 2] = [30, 120];
 
 impl Default for PiAgent {
     fn default() -> Self {
@@ -178,6 +186,10 @@ impl PiAgent {
                         .collect()
                 })
                 .unwrap_or_default(),
+            empty_retry_delays: EMPTY_RETRY_DELAYS_SECS
+                .iter()
+                .map(|s| Duration::from_secs(*s))
+                .collect(),
         }
     }
 
@@ -329,119 +341,148 @@ impl PromptAgent for PiAgent {
             req.env_vars.clone()
         };
 
-        // One automatic retry, but ONLY on a stall (a transient dropped LLM
-        // connection that omp doesn't time out). A clean non-zero exit (e.g.
-        // tests failed) is deterministic — never retried. Capped at 1 → no loop.
-        let mut attempt = 0u32;
-        let output = loop {
-            match self
-                .run_attempt(&args, &req.cwd, &env_vars, req.progress.as_ref())
-                .await?
-            {
-                Attempt::Done {
-                    stdout,
-                    stderr,
-                    status,
-                    event_types,
-                    last_update,
-                } => break (stdout, stderr, status, event_types, last_update),
-                Attempt::Stalled { stderr } => {
-                    let secs = self.idle_timeout.as_secs();
-                    let why = stderr_tail(&stderr)
-                        .map(|s| format!("; stderr: {s}"))
-                        .unwrap_or_default();
-                    if attempt == 0 {
-                        attempt += 1;
-                        tracing::warn!(
-                            "omp produced no output for {secs}s — stalled; retrying once{why}"
-                        );
-                        // Also say so in the live feed. A stalled node is
-                        // otherwise indistinguishable from a working one, and
-                        // an operator watching a node sit silent for 15 minutes
-                        // reasonably concludes the run is wedged and cancels it
-                        // — losing the diagnosis along with the run.
-                        if let Some(sink) = req.progress.as_ref() {
-                            sink.report(Activity::text(format!(
-                                "omp produced no output for {secs}s — restarting it (attempt 2 of 2)"
-                            )));
+        // Retries of a run that never reached the model, so far.
+        let mut empty_round = 0usize;
+        'empty: loop {
+            // One automatic retry, but ONLY on a stall (a transient dropped LLM
+            // connection that omp doesn't time out). A clean non-zero exit (e.g.
+            // tests failed) is deterministic — never retried. Capped at 1 → no loop.
+            let mut attempt = 0u32;
+            let output = loop {
+                match self
+                    .run_attempt(&args, &req.cwd, &env_vars, req.progress.as_ref())
+                    .await?
+                {
+                    Attempt::Done {
+                        stdout,
+                        stderr,
+                        status,
+                        event_types,
+                        last_update,
+                    } => break (stdout, stderr, status, event_types, last_update),
+                    Attempt::Stalled { stderr } => {
+                        let secs = self.idle_timeout.as_secs();
+                        let why = stderr_tail(&stderr)
+                            .map(|s| format!("; stderr: {s}"))
+                            .unwrap_or_default();
+                        if attempt == 0 {
+                            attempt += 1;
+                            tracing::warn!(
+                                "omp produced no output for {secs}s — stalled; retrying once{why}"
+                            );
+                            // Also say so in the live feed. A stalled node is
+                            // otherwise indistinguishable from a working one, and
+                            // an operator watching a node sit silent for 15 minutes
+                            // reasonably concludes the run is wedged and cancels it
+                            // — losing the diagnosis along with the run.
+                            if let Some(sink) = req.progress.as_ref() {
+                                sink.report(Activity::text(format!(
+                                    "omp produced no output for {secs}s — restarting it (attempt 2 of 2)"
+                                )));
+                            }
+                            continue;
                         }
-                        continue;
+                        return Err(AgentError(format!(
+                            "omp stalled (no output for {secs}s) and again after one retry{why}"
+                        )));
                     }
-                    return Err(AgentError(format!(
-                        "omp stalled (no output for {secs}s) and again after one retry{why}"
-                    )));
+                }
+            };
+            let (stdout, stderr, status, event_types, last_update) = output;
+            let mut parsed = parse_omp_stream(&stdout);
+
+            // Fallback: some omp endings stream the final assistant message only as
+            // `message_update` deltas and exit without a terminal `message_end` /
+            // `agent_end`. Those deltas aren't buffered (too voluminous), so recover
+            // the text from the last streamed partial rather than discarding a run
+            // that actually completed. Only when nothing else was parsed, so a normal
+            // run is unaffected.
+            if parsed.text.is_empty() {
+                if let Some(text) = last_update.as_deref().and_then(parse_update_text) {
+                    parsed.text = text;
                 }
             }
-        };
-        let (stdout, stderr, status, event_types, last_update) = output;
-        let mut parsed = parse_omp_stream(&stdout);
 
-        // Fallback: some omp endings stream the final assistant message only as
-        // `message_update` deltas and exit without a terminal `message_end` /
-        // `agent_end`. Those deltas aren't buffered (too voluminous), so recover
-        // the text from the last streamed partial rather than discarding a run
-        // that actually completed. Only when nothing else was parsed, so a normal
-        // run is unaffected.
-        if parsed.text.is_empty() {
-            if let Some(text) = last_update.as_deref().and_then(parse_update_text) {
-                parsed.text = text;
+            let saw_end = parsed.saw_end;
+            let success = omp_run_succeeded(status.success(), &parsed);
+            // A run that never reached the model (no text, no tokens either way)
+            // says nothing about the step: the provider call didn't happen. Try it
+            // again a little later rather than failing the run and every step
+            // after it. Anything else that failed is reported as before.
+            if !success && never_reached_model(&parsed) {
+                if let Some(delay) = self.empty_retry_delays.get(empty_round).copied() {
+                    empty_round += 1;
+                    let total = self.empty_retry_delays.len() + 1;
+                    tracing::warn!(
+                        "omp ended without reaching the model (no text, 0 tokens); retrying in {}s \
+                         (attempt {} of {total})",
+                        delay.as_secs(),
+                        empty_round + 1
+                    );
+                    if let Some(sink) = req.progress.as_ref() {
+                        sink.report(Activity::text(format!(
+                            "The model returned nothing (0 tokens) — trying again in {}s (attempt {} of {total})",
+                            delay.as_secs(),
+                            empty_round + 1
+                        )));
+                    }
+                    tokio::time::sleep(delay).await;
+                    continue 'empty;
+                }
             }
-        }
+            if !success {
+                let tail: String = stderr
+                    .trim()
+                    .chars()
+                    .rev()
+                    .take(500)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                let events = event_types
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                // stdout is otherwise discarded on this path; log its tail + the
+                // event histogram so a "completed but empty" failure is diagnosable.
+                let stdout_tail: String = stdout
+                    .chars()
+                    .rev()
+                    .take(800)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                // Tokens are in the message because their absence is diagnostic: a
+                // run reporting 0/0 never reached the model, which points at the
+                // environment (credentials, quota, the CLI itself) rather than at
+                // the prompt or the repo.
+                let tokens = format!(
+                    "{}/{}",
+                    parsed.usage.input.unwrap_or(0),
+                    parsed.usage.output.unwrap_or(0)
+                );
+                tracing::warn!(
+                    "omp run did not complete (exit={:?}, saw_end={saw_end}, text={}B, tokens in/out={tokens}); events: [{events}]; stdout tail: {stdout_tail}",
+                    status.code(),
+                    parsed.text.len()
+                );
+                return Err(AgentError(format!(
+                    "omp run did not complete (exit={:?}, saw_end={saw_end}, text={}B, tokens in/out={tokens}; events: [{events}]): {tail}",
+                    status.code(),
+                    parsed.text.len()
+                )));
+            }
 
-        let saw_end = parsed.saw_end;
-        let success = omp_run_succeeded(status.success(), &parsed);
-        if !success {
-            let tail: String = stderr
-                .trim()
-                .chars()
-                .rev()
-                .take(500)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            let events = event_types
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            // stdout is otherwise discarded on this path; log its tail + the
-            // event histogram so a "completed but empty" failure is diagnosable.
-            let stdout_tail: String = stdout
-                .chars()
-                .rev()
-                .take(800)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            // Tokens are in the message because their absence is diagnostic: a
-            // run reporting 0/0 never reached the model, which points at the
-            // environment (credentials, quota, the CLI itself) rather than at
-            // the prompt or the repo.
-            let tokens = format!(
-                "{}/{}",
-                parsed.usage.input.unwrap_or(0),
-                parsed.usage.output.unwrap_or(0)
-            );
-            tracing::warn!(
-                "omp run did not complete (exit={:?}, saw_end={saw_end}, text={}B, tokens in/out={tokens}); events: [{events}]; stdout tail: {stdout_tail}",
-                status.code(),
-                parsed.text.len()
-            );
-            return Err(AgentError(format!(
-                "omp run did not complete (exit={:?}, saw_end={saw_end}, text={}B, tokens in/out={tokens}; events: [{events}]): {tail}",
-                status.code(),
-                parsed.text.len()
-            )));
+            return Ok(PromptResult {
+                text: parsed.text,
+                session: parsed.session.or(req.session),
+                usage: parsed.usage,
+                success: true,
+            });
         }
-
-        Ok(PromptResult {
-            text: parsed.text,
-            session: parsed.session.or(req.session),
-            usage: parsed.usage,
-            success: true,
-        })
     }
 }
 
@@ -649,6 +690,16 @@ impl PiAgent {
 /// away, and the empty output flowed downstream, where a validation gate read it
 /// as "not a pass" and cancelled a run whose work was sound. A run that spent no
 /// tokens did nothing, whatever events it emitted on the way out.
+/// Whether an omp run ended without the model ever answering: no text and no
+/// tokens spent either way. That is the provider call not happening (a blip,
+/// a connection dropped before the first token), not the step failing, so it
+/// is worth trying again.
+fn never_reached_model(parsed: &ParsedOmp) -> bool {
+    parsed.text.is_empty()
+        && parsed.usage.input.unwrap_or(0) == 0
+        && parsed.usage.output.unwrap_or(0) == 0
+}
+
 fn omp_run_succeeded(exited_cleanly: bool, parsed: &ParsedOmp) -> bool {
     let spent_tokens = parsed.usage.input.unwrap_or(0) > 0 || parsed.usage.output.unwrap_or(0) > 0;
     exited_cleanly && (!parsed.text.is_empty() || (parsed.saw_end && spent_tokens))
@@ -1407,6 +1458,7 @@ mod tests {
             timeout: None,
             idle_timeout: Duration::from_secs(DEFAULT_IDLE_TIMEOUT_SECS),
             plugin_dirs: vec![],
+            empty_retry_delays: vec![],
         };
         let base = agent.build_args("do it", "kimi-code/kimi-k2.5", None);
         assert_eq!(
@@ -1432,6 +1484,7 @@ mod tests {
             timeout: None,
             idle_timeout: Duration::from_secs(DEFAULT_IDLE_TIMEOUT_SECS),
             plugin_dirs: vec![],
+            empty_retry_delays: vec![],
         };
         assert_eq!(agent.resolve_model(Some("")), DEFAULT_MODEL);
         assert_eq!(agent.resolve_model(Some("  ")), DEFAULT_MODEL);
@@ -1456,7 +1509,112 @@ mod tests {
             timeout: None, // no wall-clock cap — prove the idle watchdog alone works
             idle_timeout: idle,
             plugin_dirs: vec![],
+            empty_retry_delays: vec![Duration::ZERO; 2],
         }
+    }
+
+    #[test]
+    fn a_run_with_no_text_and_no_tokens_never_reached_the_model() {
+        let empty = ParsedOmp {
+            saw_end: true,
+            ..ParsedOmp::default()
+        };
+        assert!(never_reached_model(&empty));
+        let answered = ParsedOmp {
+            text: "tests failed".into(),
+            ..ParsedOmp::default()
+        };
+        assert!(!never_reached_model(&answered));
+        let spent = ParsedOmp {
+            usage: Usage {
+                input: Some(120),
+                ..Usage::default()
+            },
+            ..ParsedOmp::default()
+        };
+        assert!(!never_reached_model(&spent));
+    }
+
+    /// A stand-in `omp` that ends without reaching the model `fails` times,
+    /// then answers; `exit` is its exit code when it answers. Counts its
+    /// calls in `<dir>/calls`.
+    #[cfg(unix)]
+    fn flaky_omp(dir: &Path, fails: u32, exit: i32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("omp");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 c={calls}; n=$(cat \"$c\" 2>/dev/null || echo 0); n=$((n+1)); echo $n > \"$c\"\n\
+                 if [ $n -le {fails} ]; then echo '{{\"type\":\"agent_end\"}}'; exit 0; fi\n\
+                 echo '{{\"type\":\"message_end\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"done\"}}]}}}}'\n\
+                 exit {exit}\n",
+                calls = dir.join("calls").display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    #[cfg(unix)]
+    fn prompt_in(dir: &Path) -> PromptRequest {
+        PromptRequest {
+            provider: Some("pi".into()),
+            model: None,
+            effort: None,
+            prompt: "x".into(),
+            cwd: dir.to_path_buf(),
+            session: None,
+            iteration: 1,
+            env_vars: HashMap::new(),
+            hooks: None,
+            mcp_config: None,
+            progress: None,
+        }
+    }
+
+    #[cfg(unix)]
+    fn calls(dir: &Path) -> u32 {
+        std::fs::read_to_string(dir.join("calls"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_that_never_reached_the_model_is_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = flaky_omp(dir.path(), 2, 0);
+        let agent = agent_with(cli.to_str().unwrap(), Duration::from_secs(10));
+        let out = agent.run(prompt_in(dir.path())).await.unwrap();
+        assert_eq!(out.text, "done");
+        assert_eq!(calls(dir.path()), 3, "two empty runs, then the answer");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn it_gives_up_after_the_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = flaky_omp(dir.path(), 5, 0);
+        let agent = agent_with(cli.to_str().unwrap(), Duration::from_secs(10));
+        let err = agent.run(prompt_in(dir.path())).await.unwrap_err();
+        assert!(err.0.contains("tokens in/out=0/0"), "{}", err.0);
+        assert_eq!(calls(dir.path()), 3, "one try and two retries");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_the_model_answered_is_not_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        // Answers at once, then exits non-zero: a real failure.
+        let cli = flaky_omp(dir.path(), 0, 1);
+        let agent = agent_with(cli.to_str().unwrap(), Duration::from_secs(10));
+        assert!(agent.run(prompt_in(dir.path())).await.is_err());
+        assert_eq!(calls(dir.path()), 1);
     }
 
     #[cfg(unix)]
