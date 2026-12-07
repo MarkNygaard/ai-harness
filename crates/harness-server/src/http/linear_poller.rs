@@ -965,9 +965,13 @@ async fn take_label_off(
 /// The identifier is stated up front *and* as an explicit PR-title directive so
 /// the `verify-pr-title` node carries it into the final title — that's what lets
 /// Linear link the PR back to this issue (and lets `task-merge` find the PR via
-/// `gh pr list --search`). We deliberately avoid close keywords ("Fixes"/
-/// "Closes") so Linear's GitHub integration links without auto-closing the
-/// issue, which would bypass the poller's own status transitions.
+/// `gh pr list --search`). Whether the PR body closes the issue (`Closes`) or
+/// only refers to it (`Refs`) is the workflow's decision, not the task
+/// text's: a workflow that leaves the issue's status to the poller says so in
+/// its own prompts, and one that wants Linear to close it on release writes
+/// the keyword itself. A blanket "no close keywords" here
+/// contradicted those workflows and the repos' own CLAUDE.md files, and each
+/// run picked its own compromise.
 ///
 /// Injected Linear comments give reviewers a feedback channel for `revise-task`
 /// and a place to drop clarifications for `task`; the poller's own status
@@ -978,8 +982,7 @@ fn task_for_issue(issue: &Issue, comments: &[Comment]) -> String {
     let mut task = format!(
         "Linear issue {id} — {title}\n{url}\n\n\
          When you open the PR, make sure its title ends with \" ({id})\" so \
-         Linear links the PR to this issue. Do not use close keywords like \
-         \"Fixes\" or \"Closes\".\n\n\
+         Linear links the PR to this issue.\n\n\
          {body}",
         title = issue.title,
         url = issue.url,
@@ -2524,6 +2527,16 @@ mod tests {
         // The agent's own proposal is still the harness's.
         assert!(task.contains("**AI Harness** (2026-06-01T10:00:00Z) [harness]:"));
     }
+    #[test]
+    fn task_for_issue_leaves_the_closing_keyword_to_the_workflow() {
+        let task = task_for_issue(&sample_issue(), &[]);
+        assert!(task.contains("ends with \" (COR-12)\""), "{task}");
+        assert!(
+            !task.to_lowercase().contains("close keyword"),
+            "the workflow decides between Closes and Refs: {task}"
+        );
+    }
+
     #[test]
     fn task_for_issue_without_comments_omits_section() {
         let task = task_for_issue(&sample_issue(), &[]);
