@@ -171,6 +171,12 @@ The **task** is what the run is asked to do, with parts of the delivery filled
 in: `Review {{body.pull_request.html_url}}`. Left empty, the run gets the whole
 payload.
 
+**Inputs**, when the workflow [declares any](/docs/workflows/authoring#inputs--values-a-run-is-started-with),
+get a field each, and a value can use the delivery the same way:
+`{{body.count}}`. Fixed values are checked when you save; a filled-in one is
+checked per delivery, and a delivery whose value doesn't fit starts no run.
+A Linear trigger's inputs are fixed values, used for every run it starts.
+
 **Runs at once** limits how many runs of the workflow, in that project, go at
 the same time. A delivery over the limit waits in the queue and starts when
 one finishes. Use it for a workflow that every push starts and that has to see
@@ -195,6 +201,7 @@ Whichever route it takes, a trigger names the same things:
 - the **project** to run against,
 - the **workflow** to run,
 - free-form text exposed to the workflow as `$ARGUMENTS` and `$USER_MESSAGE`,
+- values for the workflow's declared **inputs**, as `$INPUT_<NAME>`,
 - optionally a **model override**, which is how an A/B comparison holds
   everything else still.
 

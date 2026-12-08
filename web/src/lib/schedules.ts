@@ -29,6 +29,8 @@ export interface Schedule {
   created_by_actor?: string | null;
   /** "Name <email>" for `updated_by`, when the harness knows the member. */
   updated_by_actor?: string | null;
+  /** Values for the workflow's declared inputs, for each run. */
+  inputs?: Record<string, string | number | boolean>;
 }
 
 export interface ScheduleInput {
@@ -39,6 +41,8 @@ export interface ScheduleInput {
   timezone: string;
   task: string;
   enabled: boolean;
+  /** Values for the workflow's declared inputs, for each run. */
+  inputs?: Record<string, string | number | boolean>;
 }
 
 /** The schedules most people want, so nobody has to write cron for them. */

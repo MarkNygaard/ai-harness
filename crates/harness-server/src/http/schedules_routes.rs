@@ -107,6 +107,9 @@ pub struct ScheduleRequest {
     pub task: String,
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
+    /// Values for the workflow's declared inputs, by name, for each run.
+    #[serde(default)]
+    pub inputs: serde_json::Map<String, serde_json::Value>,
 }
 
 fn enabled_by_default() -> bool {
@@ -125,6 +128,7 @@ impl ScheduleRequest {
             timezone: s.timezone.clone(),
             task: s.task.clone(),
             enabled: s.enabled,
+            inputs: s.inputs.0.clone(),
         }
     }
 }
@@ -169,8 +173,14 @@ async fn validate(
         return Err(bad(format!("no project `{project}`")));
     }
     let workflow = req.workflow.trim().to_string();
-    if let Err(e) = harness_runner::authoring::get_workflow(&state.project_root, &workflow) {
-        return Err(bad(format!("no workflow `{workflow}`: {e}")));
+    let source = match harness_runner::authoring::get_workflow(&state.project_root, &workflow) {
+        Ok(src) => src,
+        Err(e) => return Err(bad(format!("no workflow `{workflow}`: {e}"))),
+    };
+    // Checked when saved, so a wrong value is fixed now rather than failing
+    // the run each time the schedule fires.
+    if let Ok(parsed) = harness_dag::parse_workflow(&source.yaml) {
+        harness_dag::resolve_inputs(&parsed.inputs, &req.inputs).map_err(bad)?;
     }
     let next = if req.enabled {
         let next = next_after(&cron, tz, Utc::now());
@@ -190,6 +200,7 @@ async fn validate(
             timezone: tz.name().to_string(),
             task: req.task.trim().to_string(),
             enabled: req.enabled,
+            inputs: req.inputs.clone(),
         },
         next,
     ))
@@ -389,6 +400,7 @@ fn run_title(schedule: &Schedule, at: DateTime<Utc>) -> String {
 /// Start one run of `schedule`, and record it as the schedule's last run.
 async fn fire(state: &Arc<RunsState>, schedule: &Schedule) -> Result<String, (StatusCode, String)> {
     let req = CreateRunRequest {
+        inputs: schedule.inputs.0.clone(),
         triggered_by: None,
         trigger_source: Some(SOURCE_SCHEDULE.to_string()),
         // Who a reader should see behind it: the schedule, by name.
@@ -551,6 +563,7 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
             updated_by: None,
+            inputs: Default::default(),
         };
         // 23:30 UTC Sunday is already Monday in Copenhagen.
         let at = Utc.with_ymd_and_hms(2026, 10, 25, 23, 30, 0).unwrap();

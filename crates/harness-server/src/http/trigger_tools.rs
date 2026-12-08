@@ -62,6 +62,7 @@ pub(crate) fn tool_defs() -> Vec<Value> {
                     "status": { "type": "string", "description": "linear: the status an issue enters to start the run." },
                     "label": { "type": "string", "description": "linear: also start on issues with this label that nobody delegated. \"\" = delegation only." },
                     "base_branch": { "type": "string", "description": "linear/webhook: \"\" = the project's own." },
+                    "inputs": { "type": "object", "description": "Values for the workflow's declared inputs, for every run it starts. webhook: a text value may use {{body.x}} / {{headers.name}}.", "additionalProperties": { "type": ["string", "number", "boolean"] } },
                     "max_concurrent_runs": { "type": "integer", "minimum": 0, "maximum": 20, "description": "linear/webhook: the most runs of the workflow in the project at once; more wait in the queue. webhook: 0 = no limit of its own." },
                     "auth": { "type": "string", "enum": ["signature", "token"], "description": "webhook" },
                     "filters": {
@@ -438,6 +439,7 @@ fn apply_linear(
         label: None,
         base_branch: None,
         max_concurrent_runs: 1,
+        inputs: Default::default(),
     });
 
     if let Some(t) = given("team") {
@@ -470,6 +472,9 @@ fn apply_linear(
     if let Some(n) = args.get("max_concurrent_runs").and_then(Value::as_i64) {
         c.max_concurrent_runs = n as i32;
     }
+    if let Some(m) = args.get("inputs").and_then(Value::as_object) {
+        c.inputs = m.clone();
+    }
     Ok(c)
 }
 
@@ -493,6 +498,9 @@ fn apply_webhook(c: &mut WebhookConfig, args: &Value) -> Result<(), String> {
     if let Some(v) = given("base_branch") {
         c.base_branch = optional(v);
     }
+    if let Some(m) = args.get("inputs").and_then(Value::as_object) {
+        c.inputs = m.clone();
+    }
     if let Some(n) = args.get("max_concurrent_runs").and_then(Value::as_i64) {
         c.max_concurrent_runs = (n > 0).then_some(n as i32);
     }
@@ -515,6 +523,7 @@ async fn save_schedule(
             timezone: "UTC".into(),
             task: String::new(),
             enabled: true,
+            inputs: Default::default(),
         };
         sched::create(
             state,

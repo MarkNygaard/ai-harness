@@ -55,6 +55,10 @@ pub struct WorkflowSummary {
     /// Improvement suggestions, when the workflow opts in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub improvements: Option<harness_dag::ImprovementsConfig>,
+    /// The values a run of it is started with, by name; what the start form
+    /// asks for.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub inputs: std::collections::BTreeMap<String, harness_dag::WorkflowInput>,
 }
 
 /// A workflow's editable source.
@@ -390,6 +394,7 @@ pub fn list_workflows(project_root: &Path) -> Vec<WorkflowSummary> {
                         node_count: wf.nodes.len(),
                         ui: wf.ui.clone(),
                         improvements: wf.improvements.clone(),
+                        inputs: wf.inputs.clone(),
                     });
                 }
             }
@@ -413,6 +418,7 @@ pub fn list_workflows(project_root: &Path) -> Vec<WorkflowSummary> {
                     node_count: wf.nodes.len(),
                     ui: wf.ui.clone(),
                     improvements: wf.improvements.clone(),
+                    inputs: wf.inputs.clone(),
                 });
             }
         }

@@ -149,6 +149,9 @@ pub(crate) struct LinearConfig {
     pub base_branch: Option<String>,
     #[serde(default = "one")]
     pub max_concurrent_runs: i32,
+    /// Values for the workflow's declared inputs, for every run it starts.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub inputs: serde_json::Map<String, Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -198,6 +201,11 @@ pub(crate) struct WebhookConfig {
     /// it did. `None`: no limit of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrent_runs: Option<i32>,
+    /// Values for the workflow's declared inputs. A text value can use
+    /// `{{body.x}}` / `{{headers.name}}` like the task, so a delivery can set
+    /// them.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub inputs: serde_json::Map<String, Value>,
 }
 
 /// What a create or update asks for.
@@ -569,6 +577,84 @@ async fn store_secret(state: &Arc<RunsState>, id: &str) -> Result<String, Refusa
     Ok(secret)
 }
 
+/// A trigger's inputs checked against its workflow when it is saved, so a
+/// wrong value is fixed now rather than refused on every firing. A webhook
+/// value with a `{{…}}` template is only known per delivery, so it is checked
+/// then instead.
+async fn check_inputs(state: &Arc<RunsState>, input: &TriggerInput) -> Result<(), Refusal> {
+    let given: serde_json::Map<String, Value> = input
+        .config
+        .get("inputs")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let Ok(source) = harness_runner::authoring::get_workflow(&state.project_root, &input.workflow)
+    else {
+        return Ok(());
+    };
+    let Ok(workflow) = harness_dag::parse_workflow(&source.yaml) else {
+        return Ok(());
+    };
+    // A templated value is checked by name now and by type per delivery:
+    // stand in its declared default so the rest are checked as they are.
+    let mut declared = workflow.inputs.clone();
+    let mut fixed = serde_json::Map::new();
+    for (name, value) in given {
+        match value.as_str() {
+            Some(t) if t.contains("{{") => {
+                if let Some(d) = declared.get_mut(&name) {
+                    d.required = false;
+                    d.default = None;
+                } else {
+                    fixed.insert(name, value);
+                }
+            }
+            _ => {
+                fixed.insert(name, value);
+            }
+        }
+    }
+    harness_dag::resolve_inputs(&declared, &fixed)
+        .map(|_| ())
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))
+}
+
+/// The inputs a trigger gives every run it starts, by id (for the Linear
+/// paths, which fire from a binding rather than the trigger row).
+pub(crate) async fn trigger_inputs(
+    state: &Arc<RunsState>,
+    trigger_id: Option<&str>,
+) -> serde_json::Map<String, Value> {
+    let Some(id) = trigger_id else {
+        return Default::default();
+    };
+    let Ok(store) = state.trigger_store().await else {
+        return Default::default();
+    };
+    store
+        .get(id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|t| t.config.0.get("inputs").and_then(Value::as_object).cloned())
+        .unwrap_or_default()
+}
+
+/// A webhook's inputs for one delivery: each text value rendered with the
+/// delivery's `{{body.…}}` / `{{headers.…}}`.
+pub(crate) fn render_inputs(
+    inputs: &serde_json::Map<String, Value>,
+    ctx: &Value,
+) -> serde_json::Map<String, Value> {
+    inputs
+        .iter()
+        .map(|(k, v)| match v.as_str() {
+            Some(t) if t.contains("{{") => (k.clone(), Value::String(render(t, ctx))),
+            _ => (k.clone(), v.clone()),
+        })
+        .collect()
+}
+
 /// Create a trigger. A webhook's secret is returned here and on rotation only.
 pub(crate) async fn create(
     state: &Arc<RunsState>,
@@ -579,6 +665,7 @@ pub(crate) async fn create(
     let input = validate(req).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     may_change(&input.kind, admin)?;
     super::linear_source_routes::project_exists(state, &input.project).await?;
+    check_inputs(state, &input).await?;
     refuse_clash(state, &input, None).await?;
     let store = state
         .trigger_store()
@@ -611,6 +698,7 @@ pub(crate) async fn update(
     let input = validate(req).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     may_change(&input.kind, admin)?;
     super::linear_source_routes::project_exists(state, &input.project).await?;
+    check_inputs(state, &input).await?;
     refuse_clash(state, &input, Some(id)).await?;
     let store = state
         .trigger_store()
@@ -1078,6 +1166,7 @@ pub async fn receive_hook(
         render(&cfg.task_template, &ctx)
     };
     let req = CreateRunRequest {
+        inputs: render_inputs(&cfg.inputs, &ctx),
         triggered_by: None,
         trigger_source: Some(SOURCE_WEBHOOK.to_string()),
         trigger_actor: Some(format!("webhook “{}”", trigger.name)),
@@ -1116,6 +1205,25 @@ pub async fn receive_hook(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A webhook's input values are filled in from each delivery, as its task
+    /// is; a fixed value passes through as it was saved.
+    #[test]
+    fn a_webhook_fills_its_inputs_from_the_delivery() {
+        let ctx = delivery_context(
+            &HeaderMap::new(),
+            &json!({ "count": 3, "release": { "tag": "v1.4" } }),
+        );
+        let inputs = json!({
+            "max": "{{body.count}}",
+            "release": "build {{body.release.tag}}",
+            "dry-run": false,
+        });
+        let out = render_inputs(inputs.as_object().unwrap(), &ctx);
+        assert_eq!(out["max"], "3");
+        assert_eq!(out["release"], "build v1.4");
+        assert_eq!(out["dry-run"], false);
+    }
     use axum::http::HeaderValue;
 
     fn req(kind: &str, config: Value) -> TriggerRequest {

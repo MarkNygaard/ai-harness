@@ -99,6 +99,8 @@ ui:                           # optional — opt into UI surfaces (see below)
 improvements:                 # optional — suggestions from its own runs (see below)
   every: 10
 handles_epics: true           # optional — it runs Linear epics itself (see below)
+inputs:                       # optional — values a run is started with (see below)
+  max: { type: integer, default: 2, description: How many issues to start }
 nodes:
   - id: first
     bash: "echo hi"
@@ -109,6 +111,46 @@ nodes:
 
 A workflow is a list of **nodes** connected by `depends_on` edges. The scheduler
 computes topological layers; nodes in the same layer run in parallel.
+
+### `inputs:` — values a run is started with
+
+A workflow that takes a parameter declares it, rather than parsing `max=2` out
+of the task text. The start form then asks for each one, with its description
+and default:
+
+```yaml
+inputs:
+  max:
+    description: How many issues to start
+    type: integer          # string (default), integer, number or boolean
+    default: 2
+  dry-run:
+    description: List what it would do and change nothing
+    type: boolean
+    default: false
+  mode:
+    options: [nightly, catch-up]   # text only: the values allowed
+  release:
+    required: true         # the run can't start without it (no default)
+```
+
+- **Every step gets each value as an environment variable:** `INPUT_` and the
+  name in capitals, with `-` as `_`. So `max` is `$INPUT_MAX` and `dry-run` is
+  `$INPUT_DRY_RUN`. A `bash` or `script` step reads it directly; an agent step
+  can run `echo $INPUT_MAX`. They aren't substituted into step text, so a text
+  value can't break a script's quoting.
+- **Checked before the run starts.** A value of the wrong type, one not among
+  the `options`, a missing required input, or a name the workflow doesn't
+  declare (usually a typo) is refused with a message, before a queue slot or a
+  worktree. A boolean accepts `true`/`false`, `yes`/`no` or `1`/`0`.
+- **Everything that starts a run can set them:** the start form, a
+  [schedule](/docs/schedules), a [trigger](/docs/triggers) (a webhook's can use
+  `{{body.x}}`), and MCP's `run_trigger` (`inputs: { "max": 5 }`). What they
+  leave out takes the default. A schedule's and a trigger's values are checked
+  when they're saved.
+- **Shown on the run,** under Run details, and repeated by **Rerun**.
+
+A workflow without `inputs:` behaves exactly as before.
 
 ### `handles_epics:` — a workflow that runs epics itself
 

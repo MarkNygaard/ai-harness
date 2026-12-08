@@ -125,6 +125,18 @@ export interface ImprovementsConfig {
   every: number;
 }
 
+/** One value a run is started with (mirrors `WorkflowInput`). */
+export interface WorkflowInputSpec {
+  description?: string;
+  /** Absent means text. */
+  type?: "string" | "integer" | "number" | "boolean";
+  /** Kept as text, as the server reads it. */
+  default?: string;
+  required?: boolean;
+  /** Text only: the values allowed. */
+  options?: string[];
+}
+
 export interface WorkflowSummary {
   name: string;
   source: AuthoringSource;
@@ -140,6 +152,8 @@ export interface WorkflowSummary {
   ui?: WorkflowUi | null;
   /** Present when the workflow has improvement suggestions switched on. */
   improvements?: ImprovementsConfig | null;
+  /** The values a run is started with, by name. Absent: none. */
+  inputs?: Record<string, WorkflowInputSpec>;
   /** Absent when nobody recorded who wrote it. */
   authorship?: WorkflowAuthorship | null;
   /**
@@ -403,4 +417,6 @@ export interface EditorWorkflow {
   /** The workflow runs Linear epics itself — round-tripped for the same
    *  reason; without it the server hands its epics to the supervisor. */
   handles_epics?: boolean;
+  /** Declared inputs — round-tripped so a save from the canvas keeps them. */
+  inputs?: Record<string, WorkflowInputSpec>;
 }

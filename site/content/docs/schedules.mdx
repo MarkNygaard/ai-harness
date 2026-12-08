@@ -30,6 +30,9 @@ Choose **New trigger**, then **Schedule**, and fill in:
   a daylight-saving change.
 - **Task**, the text the run gets as `$ARGUMENTS`, the same as a task typed
   into the dashboard. Say what the run should produce, and for what period.
+- **Inputs**, when the workflow [declares any](/docs/workflows/authoring#inputs--values-a-run-is-started-with):
+  one field each, starting at its default. They're checked when you save, so a
+  wrong value is caught then rather than on every run.
 
 **Run now**, on a schedule's own page, starts a run straight away without
 moving the schedule. Use it to try a new schedule out instead of waiting for

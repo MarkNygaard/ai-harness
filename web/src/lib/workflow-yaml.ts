@@ -296,6 +296,8 @@ export function toYaml(wf: EditorWorkflow): string {
     description: wf.description,
     provider: wf.provider,
     model: wf.model,
+    inputs:
+      wf.inputs && Object.keys(wf.inputs).length > 0 ? wf.inputs : undefined,
     nodes: wf.nodes.map(nodeToDoc),
     ui: uiToDoc(wf.ui),
     improvements: wf.improvements?.every
@@ -358,6 +360,10 @@ export function fromYaml(text: string): EditorWorkflow {
     ui: uiFromRaw(raw.ui),
     improvements: improvementsFromRaw(raw.improvements),
     handles_epics: raw.handles_epics === true ? true : undefined,
+    inputs:
+      raw.inputs && typeof raw.inputs === "object" && !Array.isArray(raw.inputs)
+        ? (raw.inputs as EditorWorkflow["inputs"])
+        : undefined,
   };
 }
 

@@ -229,6 +229,7 @@ pub(crate) async fn review(
     };
 
     let req = CreateRunRequest {
+        inputs: Default::default(),
         triggered_by: None,
         trigger_source: Some(SOURCE_IMPROVEMENTS.to_string()),
         trigger_actor: Some("Improvements".to_string()),
@@ -889,6 +890,7 @@ pub(crate) async fn apply(
         }
     };
     let req = CreateRunRequest {
+        inputs: Default::default(),
         triggered_by: actor.user_id.clone(),
         trigger_source: Some(SOURCE_IMPROVEMENTS.to_string()),
         trigger_actor: actor.actor.clone(),

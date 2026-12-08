@@ -144,6 +144,9 @@ export function RunDetailPage() {
                 {/* Spelled out here rather than left to the header's circle:
                     initials identify nobody on their own, and this panel is
                     where someone comes to find out. */}
+                {Object.entries(run.inputs ?? {}).map(([name, value]) => (
+                  <Field key={name} label={name} value={value} mono />
+                ))}
                 <dt className="text-muted-foreground">Started by</dt>
                 <dd className="truncate">
                   {startedBy.href ? (

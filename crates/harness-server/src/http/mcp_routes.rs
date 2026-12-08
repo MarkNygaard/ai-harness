@@ -371,6 +371,11 @@ pub(crate) async fn call_tool(
         // ── Run control ─────────────────────────────────────────────────────
         "run_trigger" => {
             let req = CreateRunRequest {
+                inputs: args
+                    .get("inputs")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default(),
                 trigger_id: None,
                 // An editor triggering a run is not acting on a Linear issue.
                 issue_id: None,
@@ -728,6 +733,7 @@ pub(crate) async fn call_tool(
                         timezone: "UTC".into(),
                         task: String::new(),
                         enabled: true,
+                        inputs: Default::default(),
                     };
                     sched::create(
                         state,
@@ -1106,7 +1112,8 @@ fn mcp_tools() -> Vec<Value> {
                     "description": { "type": "string", "description": "The task spec / what to build (fed to nodes as $ARGUMENTS)." },
                     "title": { "type": "string", "description": "Human title for the run." },
                     "base_branch": { "type": "string", "description": "Git base branch; empty = project default." },
-                    "real": { "type": "boolean", "description": "Actually execute (default true). false = echo/dry-run." }
+                    "real": { "type": "boolean", "description": "Actually execute (default true). false = echo/dry-run." },
+                    "inputs": { "type": "object", "description": "Values for the workflow's declared inputs, by name (see workflow_get's `inputs:`). Unset ones take their default; a wrong one is refused before the run starts.", "additionalProperties": { "type": ["string", "number", "boolean"] } }
                 },
                 "required": ["project", "description"],
             }
@@ -1749,6 +1756,11 @@ pub(crate) fn schedule_request(
             .get("enabled")
             .and_then(Value::as_bool)
             .unwrap_or(base.enabled),
+        inputs: args
+            .get("inputs")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or(base.inputs),
     }
 }
 
@@ -1876,6 +1888,7 @@ mod tests {
                 trigger_source: None,
                 trigger_actor: None,
                 trigger_id: None,
+                inputs: None,
             },
             nodes: nodes
                 .iter()
@@ -1937,6 +1950,7 @@ mod tests {
             timezone: "Europe/Copenhagen".into(),
             task: "Report".into(),
             enabled: true,
+            inputs: Default::default(),
         };
         let changed = schedule_request(base, &json!({ "cron": "0 7 * * 1", "enabled": false }));
         assert_eq!(changed.cron, "0 7 * * 1");

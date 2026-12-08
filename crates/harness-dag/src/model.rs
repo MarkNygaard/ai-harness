@@ -957,6 +957,9 @@ pub struct Workflow {
     /// supervisor, as it always has.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub handles_epics: bool,
+    /// Values a run is started with (see [`crate::inputs`]), by name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub inputs: std::collections::BTreeMap<String, crate::inputs::WorkflowInput>,
     /// Nodes in declaration order.
     pub nodes: Vec<Node>,
 }

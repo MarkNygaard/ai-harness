@@ -662,6 +662,7 @@ async fn start_delegated_run(
     .await;
     trigger.trigger_id = binding_trigger_id(state, &binding).await;
     let req = CreateRunRequest {
+        inputs: super::triggers_routes::trigger_inputs(state, trigger.trigger_id.as_deref()).await,
         triggered_by: trigger.user_id.clone(),
         trigger_source: trigger.source.clone(),
         trigger_actor: trigger.actor.clone(),
@@ -2524,6 +2525,7 @@ mod tests {
                 trigger_source: None,
                 trigger_actor: None,
                 trigger_id: None,
+                inputs: None,
                 triggered_by: None,
                 id: "r1".into(),
                 workflow_name: "idea-to-pr".into(),

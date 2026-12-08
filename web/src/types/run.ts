@@ -78,6 +78,8 @@ export interface RunSummary {
    * when one did. Null when a person or another part of the harness did.
    */
   trigger_id?: string | null;
+  /** The workflow inputs the run was started with, by name, as text. */
+  inputs?: Record<string, string> | null;
   /**
    * Their harness account id. Null when the person has no account here (a
    * colleague who works only in Linear); `trigger_actor` still names them.
@@ -207,6 +209,8 @@ export interface CreateRunRequest {
   base_branch?: string | null;
   /** Project to run within; its repo checkout becomes the workspace. */
   project?: string | null;
+  /** Values for the workflow's declared inputs, by name. */
+  inputs?: Record<string, string | number | boolean>;
 }
 
 export interface CreateRunResponse {

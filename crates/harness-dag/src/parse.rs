@@ -33,6 +33,8 @@ struct RawWorkflow {
     #[serde(default)]
     handles_epics: bool,
     #[serde(default)]
+    inputs: std::collections::BTreeMap<String, crate::inputs::WorkflowInput>,
+    #[serde(default)]
     nodes: Vec<RawNode>,
 }
 
@@ -504,6 +506,8 @@ pub fn parse_workflow(yaml: &str) -> Result<Workflow, DagError> {
         }
     }
 
+    crate::inputs::check_declared(&raw.inputs).map_err(DagError::InvalidInputs)?;
+
     Ok(Workflow {
         name: raw.name,
         description: raw.description,
@@ -513,6 +517,7 @@ pub fn parse_workflow(yaml: &str) -> Result<Workflow, DagError> {
         improvements: raw.improvements,
         internal: raw.internal,
         handles_epics: raw.handles_epics,
+        inputs: raw.inputs,
         nodes,
     })
 }
