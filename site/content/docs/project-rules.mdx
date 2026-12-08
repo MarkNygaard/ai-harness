@@ -23,24 +23,35 @@ every run after it.
 
 ## What gets loaded
 
-Every run merges a cascade of instruction files into each agent's context before
-it starts. Later entries override earlier ones:
+Every agent step gets a **Project rules** block before its task, built from the
+repository's instruction files:
 
 1. `~/.harness/AGENTS.md` and `~/.harness/CLAUDE.md`, which apply to every
    project on this harness.
-2. `<project>/AGENTS.md` and `<project>/CLAUDE.md`, the usual place.
-3. `AGENTS.md` or `CLAUDE.md` inside `src/`, `crates/`, `lib/` or `pkg/`, for
-   rules that only apply to part of a repository.
+2. Each repository's root `AGENTS.md` and `CLAUDE.md`, the usual place. In a
+   project with several repositories, every repository's root files are
+   included, each under its folder.
+3. **Area files**, the `AGENTS.md` or `CLAUDE.md` deeper in a repository (for
+   example `apps/web/CLAUDE.md` or `src/Api/AGENTS.md`), for rules that only
+   apply to part of it. These are **listed by path, not copied in**. The agent
+   is told to read each one in a folder that contains a file it is about to
+   change. A monorepo's prompt then doesn't fill up with rules for code the
+   step never touches.
+
+Dependency and build folders (`node_modules`, `target`, `dist` and the like)
+are skipped. A Claude step in a single-repository project already loads the
+root `CLAUDE.md` itself, so it isn't repeated there.
 
 Two things worth knowing before you rely on this:
 
-- **`AGENTS.override.md` discards everything above it.** At any level, it
-  replaces the entire accumulated set rather than adding to it. Reach for it
-  when a project must not inherit the global rules. It is not a way to put
-  rules at the top.
-- **The merged result is capped at 32KB.** Past that, content is dropped. A
-  sprawling rules file is hard to follow and part of it quietly stops being
-  loaded. Length is a real constraint here, not a style preference.
+- **`AGENTS.override.md` replaces the files beside it.** In `~/.harness/` or a
+  repository's root, it stands in for that level's `AGENTS.md` and
+  `CLAUDE.md`. Reach for it when a project must not use the usual files as
+  they are. It is not a way to put rules at the top.
+- **The copied-in text is capped at 32KB per step.** Past that, the text is
+  cut and the block says where, so the agent knows to read the rest. A
+  sprawling rules file is hard to follow, and the end of it stops arriving
+  with the task. Length is a real constraint here, not a style preference.
 
 These are the same files your agents already read locally, so a repository that
 is pleasant to work in with Claude Code or Cursor is already most of the way
@@ -105,5 +116,5 @@ Some things do not belong in prose:
   per-node hook, which can deny a tool call outright. See
   [per-node hooks](/docs/workflows/authoring#per-node-hooks).
 - **A convention only one project has** belongs in that project's file, not in
-  the global one. The global cascade is applied to everything, including
+  the global one. The global files reach every project, including
   repositories where it is wrong.

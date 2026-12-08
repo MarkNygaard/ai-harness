@@ -219,7 +219,7 @@ nodes:
 
       After making edits, run the project's scoped verify chain for the
       crates/packages you touched — the commands live in `CLAUDE.md` /
-      `AGENTS.md` (auto-loaded into your context). Use the narrowest
+      `AGENTS.md` (under "Project rules" at the top of your prompt; read the file if it was cut). Use the narrowest
       scope that covers your edits. If verification fails, FIX or REVERT
       your simplification until it passes — never commit code that does
       not build and pass its tests. A simplification that breaks the
@@ -272,7 +272,7 @@ nodes:
 
         This workflow does not know your project's commands — do not assume a
         toolchain. The authoritative chain lives in the project's `CLAUDE.md` /
-        `AGENTS.md` (auto-loaded into your context), under a "Build & verify" /
+        `AGENTS.md` (under "Project rules" at the top of your prompt; read the file if it was cut), under a "Build & verify" /
         "Validation commands" section; where it documents a quick pre-check and
         a full gate, run the **full gate** tier here. If nothing is documented,
         infer format/lint + type-check/compile + tests from the manifest

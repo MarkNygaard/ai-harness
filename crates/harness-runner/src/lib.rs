@@ -29,6 +29,7 @@ mod local;
 pub mod mcp_servers;
 pub mod models;
 mod pi;
+mod project_rules;
 mod registry;
 mod run;
 mod worktree;

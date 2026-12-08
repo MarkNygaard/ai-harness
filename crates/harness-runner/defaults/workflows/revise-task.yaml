@@ -749,8 +749,8 @@ nodes:
       - API design: inconsistent error shapes, leaky abstractions, breaking
         changes that are not called out
       - Test honesty: tests pin real invariants, not happy paths only
-      - Upstream guardrail compliance: `CLAUDE.md` / `AGENTS.md` is auto-loaded
-        into your context. Verify the upstream agents respected its rules — no
+      - Upstream guardrail compliance: `CLAUDE.md` / `AGENTS.md` is under
+        "Project rules" at the top of your prompt. Verify the upstream agents respected its rules — no
         `--no-verify`, no migrations executed, no scope-violating commands, no
         lockfile churn unrelated to the change.
 
