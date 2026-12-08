@@ -281,6 +281,84 @@ struct ActivityErrorRow {
     message: String,
     run_id: String,
     created_at: DateTime<Utc>,
+    /// The tool the failing result answers, and its input (the command), from
+    /// the call row with the same `tool_id`. `None` when there is no such row.
+    call_tool: Option<String>,
+    call_input: Option<String>,
+}
+
+/// The suffix of a message built from the call because its result said
+/// nothing. [`informative_failure`] reads it as uninformative still: a check
+/// that is expected to fail (`grep -q`, `test -f`) is not a lesson.
+const SILENT_FAILURE: &str = "failed with no output";
+
+/// What a failing tool result says, and the key it groups under.
+///
+/// Many failing commands print nothing (`grep -q` without a match, `test -f`
+/// on a missing file, `git diff --quiet`), and their result reads `(no
+/// output)` or is blank. On its own that is unactionable, and it grouped every
+/// such call in a project into one top-ranked group. The call it answers names
+/// the command, so the message is built from that instead: ``Bash `grep -q x
+/// f.ts` failed with no output``, grouped by the command's shape (see
+/// [`command_shape`]). `None` when there is still nothing to say.
+fn describe_failure(
+    message: &str,
+    call_tool: Option<&str>,
+    call_input: Option<&str>,
+) -> Option<(String, String)> {
+    let message = message.trim();
+    let says_nothing = message.is_empty() || message.eq_ignore_ascii_case("(no output)");
+    let tool = call_tool.map(str::trim).filter(|t| !t.is_empty());
+    match (says_nothing, tool) {
+        (false, _) => Some((message.to_string(), error_fingerprint(message))),
+        (true, None) if message.is_empty() => None,
+        (true, None) => Some((message.to_string(), error_fingerprint(message))),
+        (true, Some(tool)) => {
+            let input: String = call_input
+                .unwrap_or_default()
+                .trim()
+                .chars()
+                .take(200)
+                .collect();
+            let text = if input.is_empty() {
+                format!("{tool} {SILENT_FAILURE}")
+            } else {
+                format!("{tool} `{input}` {SILENT_FAILURE}")
+            };
+            let key = format!("{tool} `{}` {SILENT_FAILURE}", command_shape(&input));
+            Some((text, key))
+        }
+    }
+}
+
+/// The part of a command that says what kind of call it is: the program, its
+/// subcommands and its flags, up to the first argument. `grep -q "foo" a.ts`
+/// and `grep -q bar b.ts` are both `grep -q`; `git diff --quiet` stays whole.
+/// An argument is anything quoted, a path or file, a variable, an assignment,
+/// or a plain word after a flag.
+fn command_shape(input: &str) -> String {
+    let first_line = input.lines().next().unwrap_or_default();
+    let mut shape: Vec<&str> = Vec::new();
+    let mut seen_flag = false;
+    for token in first_line.split_whitespace() {
+        let flag = token.starts_with('-') && !token.contains(['/', '"', '\'', '=', '$']);
+        // A plain word is a subcommand (`git diff`, `npm run lint`) only
+        // before the first flag; after one it is an argument (`grep -q foo`).
+        let word = !seen_flag
+            && token
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+        if !(flag || word) || shape.len() == 4 {
+            break;
+        }
+        seen_flag |= flag;
+        shape.push(token);
+    }
+    if shape.is_empty() {
+        error_fingerprint(first_line)
+    } else {
+        shape.join(" ")
+    }
 }
 
 /// Whether a failure message says anything a person or a model could act on.
@@ -291,7 +369,7 @@ struct ActivityErrorRow {
 /// fact review with nothing to learn and redirects a step over nothing.
 pub fn informative_failure(message: &str) -> bool {
     let m = message.trim();
-    if m.eq_ignore_ascii_case("(no output)") {
+    if m.eq_ignore_ascii_case("(no output)") || m.ends_with(SILENT_FAILURE) {
         return false;
     }
     m.chars().filter(|c| c.is_alphanumeric()).count() >= 8
@@ -1129,11 +1207,21 @@ impl RunStore {
             // failure to report: dropping it beats grouping every one of them
             // under the single fingerprint that a blank message shares.
             "SELECT r.project, r.workflow_name, a.node_id, a.run_id, a.created_at,
-                    NULLIF(btrim(COALESCE(NULLIF(a.activity, ''), a.detail, '')), '') AS message
+                    btrim(COALESCE(NULLIF(a.activity, ''), a.detail, '')) AS message,
+                    c.call_tool, c.call_input
                  FROM harness_run_activity a
                  JOIN harness_workflow_runs r ON r.id = a.run_id
+                 LEFT JOIN LATERAL (
+                     SELECT c.activity AS call_tool, c.detail AS call_input
+                       FROM harness_run_activity c
+                      WHERE c.run_id = a.run_id AND c.node_id = a.node_id
+                        AND c.tool_id = a.tool_id AND c.kind = 'tool' AND c.id < a.id
+                      ORDER BY c.id DESC
+                      LIMIT 1
+                 ) c ON a.tool_id IS NOT NULL
                  WHERE a.is_error
-                   AND NULLIF(btrim(COALESCE(NULLIF(a.activity, ''), a.detail, '')), '') IS NOT NULL
+                   AND (NULLIF(btrim(COALESCE(NULLIF(a.activity, ''), a.detail, '')), '') IS NOT NULL
+                        OR c.call_tool IS NOT NULL)
                    AND a.created_at >= now() - make_interval(days => $1)
                    AND ($2::text IS NULL OR r.project = $2)
                  ORDER BY a.created_at DESC
@@ -1168,12 +1256,15 @@ impl RunStore {
                 message,
                 run_id,
                 created_at: at,
+                call_tool,
+                call_input,
             } = row;
-            let key = (
-                project.clone(),
-                workflow.clone(),
-                error_fingerprint(&message),
-            );
+            let Some((message, fingerprint)) =
+                describe_failure(&message, call_tool.as_deref(), call_input.as_deref())
+            else {
+                continue;
+            };
+            let key = (project.clone(), workflow.clone(), fingerprint);
             let e = acc.entry(key).or_insert_with(|| Acc {
                 count: 0,
                 runs: std::collections::HashSet::new(),
@@ -1259,13 +1350,33 @@ impl RunStore {
         days: i32,
         scan_limit: i64,
     ) -> Result<Vec<ErrorLine>, PersistError> {
-        Ok(sqlx::query_as::<_, ErrorLine>(
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            id: i64,
+            run_id: String,
+            node_id: String,
+            message: String,
+            created_at: DateTime<Utc>,
+            call_tool: Option<String>,
+            call_input: Option<String>,
+        }
+        let rows = sqlx::query_as::<_, Row>(
             "SELECT a.id, a.run_id, a.node_id, a.created_at,
-                    NULLIF(btrim(COALESCE(NULLIF(a.activity, ''), a.detail, '')), '') AS message
+                    btrim(COALESCE(NULLIF(a.activity, ''), a.detail, '')) AS message,
+                    c.call_tool, c.call_input
                  FROM harness_run_activity a
                  JOIN harness_workflow_runs r ON r.id = a.run_id
+                 LEFT JOIN LATERAL (
+                     SELECT c.activity AS call_tool, c.detail AS call_input
+                       FROM harness_run_activity c
+                      WHERE c.run_id = a.run_id AND c.node_id = a.node_id
+                        AND c.tool_id = a.tool_id AND c.kind = 'tool' AND c.id < a.id
+                      ORDER BY c.id DESC
+                      LIMIT 1
+                 ) c ON a.tool_id IS NOT NULL
                  WHERE a.is_error
-                   AND NULLIF(btrim(COALESCE(NULLIF(a.activity, ''), a.detail, '')), '') IS NOT NULL
+                   AND (NULLIF(btrim(COALESCE(NULLIF(a.activity, ''), a.detail, '')), '') IS NOT NULL
+                        OR c.call_tool IS NOT NULL)
                    AND a.created_at >= now() - make_interval(days => $1)
                    AND r.project = $2
                  ORDER BY a.created_at DESC
@@ -1275,7 +1386,21 @@ impl RunStore {
         .bind(project)
         .bind(scan_limit.max(1))
         .fetch_all(&self.pool)
-        .await?)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let (message, _) =
+                    describe_failure(&r.message, r.call_tool.as_deref(), r.call_input.as_deref())?;
+                Some(ErrorLine {
+                    id: r.id,
+                    run_id: r.run_id,
+                    node_id: r.node_id,
+                    message,
+                    created_at: r.created_at,
+                })
+            })
+            .collect())
     }
 
     /// Rename a run, from inside it: a webhook or schedule names its run before
@@ -1892,6 +2017,56 @@ mod fingerprint_tests {
         ] {
             assert!(info(real), "{real:?}");
         }
+        // Built from the call, but still an expected-to-fail check, not a lesson.
+        assert!(!info("Bash `grep -q x f.ts` failed with no output"));
+    }
+
+    /// A result that says nothing is described by the call it answers, and
+    /// grouped by the kind of command rather than all together.
+    #[test]
+    fn a_silent_failure_is_named_by_its_command() {
+        use super::describe_failure as describe;
+        let (text, key) =
+            describe("(no output)", Some("Bash"), Some(r#"grep -q "foo" a.ts"#)).unwrap();
+        assert_eq!(text, r#"Bash `grep -q "foo" a.ts` failed with no output"#);
+        assert_eq!(key, "Bash `grep -q` failed with no output");
+        // Another grep with other arguments groups with it; another command doesn't.
+        let (_, same) = describe("", Some("Bash"), Some("grep -q bar b.ts")).unwrap();
+        assert_eq!(same, key);
+        let (_, other) =
+            describe("(no output)", Some("Bash"), Some("test -f apps/web/.env")).unwrap();
+        assert_eq!(other, "Bash `test -f` failed with no output");
+        let (_, git) = describe("(no output)", Some("Bash"), Some("git diff --quiet")).unwrap();
+        assert_eq!(git, "Bash `git diff --quiet` failed with no output");
+
+        // A result that says something keeps its own words and fingerprint.
+        let (text, key) =
+            describe("permission denied: .env", Some("Bash"), Some("cat .env")).unwrap();
+        assert_eq!(text, "permission denied: .env");
+        assert_eq!(key, super::error_fingerprint("permission denied: .env"));
+        // Nothing to say and no call: dropped, as before. `(no output)` without
+        // a call is still reported as it was.
+        assert_eq!(describe("  ", None, None), None);
+        assert_eq!(
+            describe("(no output)", None, None).unwrap().0,
+            "(no output)"
+        );
+        // A call with no recorded input still names the tool.
+        assert_eq!(
+            describe("", Some("Read"), None).unwrap().0,
+            "Read failed with no output"
+        );
+    }
+
+    #[test]
+    fn a_commands_shape_stops_at_its_first_argument() {
+        use super::command_shape as shape;
+        assert_eq!(shape("cmp -s a.txt b.txt"), "cmp -s");
+        assert_eq!(shape("git diff --quiet origin/main"), "git diff --quiet");
+        assert_eq!(shape("npm run lint -- --max-warnings=0"), "npm run lint --");
+        assert_eq!(shape("FOO=1 make"), super::error_fingerprint("FOO=1 make"));
+        assert_eq!(shape("grep -q x f.ts\necho done"), "grep -q");
+        assert_eq!(shape("npm run lint"), "npm run lint");
     }
 }
 
@@ -2418,6 +2593,84 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+    }
+
+    /// A failing result that printed nothing is reported by the command it
+    /// answers, grouped by the kind of command (#543).
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_silent_failure_is_reported_by_the_command_it_answers() {
+        let Some(url) = db_url() else {
+            eprintln!("skipping: HARNESS_DATABASE_URL not set");
+            return;
+        };
+        let store = RunStore::connect(&url).await.expect("connect");
+        let stamp = chrono::Utc::now().timestamp_nanos_opt().unwrap();
+        let run_id = format!("test-silent-{stamp}");
+        let project = format!("silent-{stamp}");
+        let report = sample_report();
+        store
+            .start_run(
+                &run_id,
+                &report.workflow,
+                None,
+                None,
+                Some(&project),
+                2,
+                &report.graph,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        use harness_dag::Activity;
+        let call =
+            |input: &str, id: &str| Activity::tool("Bash", Some(input.into()), Some(id.into()));
+        let acts = [
+            call(r#"grep -q "cacheComponents" next.config.ts"#, "g1"),
+            Activity::tool_result("(no output)", Some("g1".into()), true),
+            call("grep -q useCache page.tsx", "g2"),
+            Activity::tool_result("", Some("g2".into()), true),
+            call("test -f apps/web/.env", "t1"),
+            Activity::tool_result("(no output)", Some("t1".into()), true),
+            // In another step: the same tool id there is another call.
+            Activity::tool_result("(no output)", Some("g1".into()), true),
+        ];
+        for (i, a) in acts.iter().enumerate() {
+            let node = if i == acts.len() - 1 {
+                "other"
+            } else {
+                "review"
+            };
+            store.record_activity(&run_id, node, a).await.unwrap();
+        }
+
+        let groups = store
+            .activity_error_groups(Some(&project), 1, 1000)
+            .await
+            .unwrap();
+        let samples: Vec<&str> = groups.iter().map(|g| g.sample.as_str()).collect();
+        assert_eq!(groups.len(), 3, "{samples:?}");
+        let grep = groups
+            .iter()
+            .find(|g| g.sample.contains("grep -q"))
+            .expect("grep group");
+        assert_eq!(grep.count, 2, "both greps, whatever they looked for");
+        assert!(grep.sample.ends_with("failed with no output"), "{grep:?}");
+        assert!(
+            samples.contains(&"Bash `test -f apps/web/.env` failed with no output"),
+            "{samples:?}"
+        );
+        // No call in its own step: reported as it was, not matched to another step's.
+        assert!(samples.contains(&"(no output)"), "{samples:?}");
+
+        // Facts read the same lines, named, and still treat them as nothing to learn.
+        let lines = store.project_error_lines(&project, 1, 1000).await.unwrap();
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert!(lines.iter().all(|l| !informative_failure(&l.message)));
+
+        store.delete_run(&run_id).await.unwrap();
     }
 
     #[tokio::test]
