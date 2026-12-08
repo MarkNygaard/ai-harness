@@ -32,7 +32,7 @@ below.
 ## Phase 1 — Find the verify chain
 
 The authoritative commands live in the project's `CLAUDE.md` / `AGENTS.md`
-(auto-loaded into your context) — look for a "Build & verify" / "Validation
+(under "Project rules" at the top of your prompt; read the file if it was cut) — look for a "Build & verify" / "Validation
 commands" section. Many projects define **two tiers** (a quick pre-check vs. a
 full gate); run the **quick pre-check** tier here — format check, lint, and
 build/compile — and leave the full test suite for the final gate.

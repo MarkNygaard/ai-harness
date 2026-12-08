@@ -397,6 +397,20 @@ impl LocalRunner {
         // The layout goes before the task: it describes the ground the agent is
         // standing on, and an agent that reads it after the instructions has
         // already decided where to run `git`.
+        // The project's instruction files, right before the task: an agent CLI
+        // only finds them from its working directory, which in a multi-repo
+        // run has none. A Claude step in a single repo already loads the
+        // root `CLAUDE.md` itself.
+        let rules = crate::project_rules::preamble(
+            &self.workspace,
+            &self.env_vars,
+            is_claude(req.provider),
+        );
+        let prompt = if rules.is_empty() {
+            prompt
+        } else {
+            format!("{rules}\n\n{prompt}")
+        };
         let layout = workspace_layout_preamble(&self.env_vars);
         let prompt = if layout.is_empty() {
             prompt

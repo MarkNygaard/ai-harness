@@ -727,7 +727,7 @@ nodes:
         ## Step B — find that repo's verify chain
 
         The authoritative commands live in the repo's `CLAUDE.md` / `AGENTS.md`
-        (auto-loaded into your context) — look for a "Build & verify" /
+        (under "Project rules" at the top of your prompt; read the file if it was cut) — look for a "Build & verify" /
         "Validation commands" section. If it documents two tiers (a quick
         pre-check vs. a full gate), run the **full gate** tier; that is what this
         node exists for.

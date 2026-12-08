@@ -621,8 +621,8 @@ nodes:
         changed behaviour the PR never intended to change
       - Test honesty: tests that assert the implementation rather than the
         requirement, or that would pass with the feature removed
-      - Guardrail compliance: `CLAUDE.md` / `AGENTS.md` is auto-loaded into your
-        context. Verify no `--no-verify`, no executed migrations, no unrelated
+      - Guardrail compliance: `CLAUDE.md` / `AGENTS.md` is under "Project
+        rules" at the top of your prompt. Verify no `--no-verify`, no executed migrations, no unrelated
         lockfile churn, no scope-violating commands from the passes above.
       - Coherence: does the change read as one design, or as three agents
         patching over each other?
