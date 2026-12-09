@@ -18,6 +18,8 @@ import {
 import { NO_PROJECT } from "@/lib/dashboard";
 import { useProjects } from "@/lib/projects";
 import { useWorkflowList } from "@/lib/authoring";
+import { InputFields } from "@/components/runs/InputFields";
+import { inputsToSend, useWorkflowInputs } from "@/lib/workflow-inputs";
 import type { RunSummary } from "@/types/run";
 
 function relativeTime(iso: string): string {
@@ -179,6 +181,13 @@ function NewRunForm() {
 
   // Available workflows for the picker — global (bundled defaults + custom).
   const workflows = useWorkflowList().data ?? [];
+  // The chosen workflow's declared inputs, at their defaults.
+  const {
+    specs: inputSpecs,
+    values: inputValues,
+    setValues: setInputValues,
+    missing,
+  } = useWorkflowInputs(workflow);
 
   // Selecting a project pre-fills its default workflow (if it declares one).
   function onProjectChange(name: string) {
@@ -196,6 +205,7 @@ function NewRunForm() {
         title: title.trim() || undefined,
         description: description.trim() || undefined,
         real: true,
+        inputs: inputsToSend(inputSpecs, inputValues),
       },
       { onSuccess: (res) => navigate(`/runs/${res.run_id}`) },
     );
@@ -279,10 +289,25 @@ function NewRunForm() {
               className="rounded-md border border-input bg-transparent p-2 text-[12px] outline-none focus:ring-2 focus:ring-ring"
             />
           </div>
+          <InputFields
+            specs={inputSpecs}
+            values={inputValues}
+            onChange={setInputValues}
+          />
           <div className="flex items-center justify-end gap-3">
+            {missing.length > 0 && (
+              <span className="text-[11px] text-muted-foreground">
+                Fill in {missing.map((m) => `\`${m}\``).join(", ")} first.
+              </span>
+            )}
             <Button
               type="submit"
-              disabled={create.isPending || !project || !workflow.trim()}
+              disabled={
+                create.isPending ||
+                !project ||
+                !workflow.trim() ||
+                missing.length > 0
+              }
             >
               <Play className="h-3.5 w-3.5" />
               {create.isPending ? "Starting…" : "Run workflow"}

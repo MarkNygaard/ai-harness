@@ -61,6 +61,8 @@ export interface LinearTriggerConfig {
   label?: string | null;
   base_branch?: string | null;
   max_concurrent_runs: number;
+  /** Values for the workflow's declared inputs, for every run it starts. */
+  inputs?: Record<string, string | number | boolean>;
 }
 
 export type WebhookAuth = "signature" | "token";
@@ -80,6 +82,8 @@ export interface WebhookTriggerConfig {
   base_branch?: string | null;
   /** The most runs of the workflow at once; more wait in the queue. Unset: no limit. */
   max_concurrent_runs?: number | null;
+  /** Values for the workflow's declared inputs; text may use `{{body.x}}`. */
+  inputs?: Record<string, string | number | boolean>;
 }
 
 interface RunTriggerBase {

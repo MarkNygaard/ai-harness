@@ -68,6 +68,10 @@ pub enum DagError {
         reason: String,
     },
 
+    /// The workflow's `inputs:` can't be used as written.
+    #[error("{0}")]
+    InvalidInputs(String),
+
     /// A `script` node is missing its required `runtime`.
     #[error("script node `{0}` is missing `runtime` (expected `bun` or `uv`)")]
     ScriptMissingRuntime(String),

@@ -30,6 +30,7 @@ pub mod cond;
 pub mod error;
 pub mod exec;
 pub mod graph;
+pub mod inputs;
 pub mod model;
 pub mod parse;
 pub mod signal;
@@ -44,6 +45,7 @@ pub use exec::{
     RunnerError, Usage,
 };
 pub use graph::topological_layers;
+pub use inputs::{env_name as input_env_name, resolve_inputs, InputType, WorkflowInput};
 pub use model::{
     is_valid_mcp_server_name, is_valid_scorer_name, provider_takes_effort, ApprovalConfig,
     ContextMode, GrafanaStep, HookDecision, HookRule, ImprovementsConfig, LinearAction, LoopConfig,

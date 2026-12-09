@@ -284,6 +284,7 @@ async fn settle_and_learn(state: &Arc<RunsState>, project: &str) -> Result<(), S
         return Ok(()); // another finishing run got there first
     };
     let req = CreateRunRequest {
+        inputs: Default::default(),
         triggered_by: None,
         trigger_source: Some(SOURCE_FACTS.to_string()),
         trigger_actor: Some("Learned facts".to_string()),

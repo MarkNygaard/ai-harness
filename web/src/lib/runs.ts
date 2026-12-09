@@ -658,6 +658,8 @@ export interface RunView {
   triggerSource: string | null;
   /** The trigger that started the run, when one did. */
   triggerId: string | null;
+  /** The workflow inputs the run was started with, by name. */
+  inputs: Record<string, string> | null;
 }
 
 /**
@@ -820,6 +822,7 @@ function useRunViewMemo(
       triggerActor: d?.trigger_actor ?? null,
       triggerSource: d?.trigger_source ?? null,
       triggerId: d?.trigger_id ?? null,
+      inputs: d?.inputs ?? null,
     };
   }, [d, state, liveTerminal, keepKnown, id]);
 }

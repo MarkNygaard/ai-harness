@@ -23,6 +23,8 @@ import {
   useSchedulePreview,
 } from "@/lib/schedules";
 import { Field } from "./fields";
+import { InputFields } from "@/components/runs/InputFields";
+import { inputsToSend, useWorkflowInputs } from "@/lib/workflow-inputs";
 
 /** Base UI's Select needs a concrete value for "write my own". */
 const CUSTOM = "__custom__";
@@ -73,6 +75,12 @@ export function ScheduleForm({
   const preset = describeCron(form.cron) ? form.cron.trim() : CUSTOM;
   const [custom, setCustom] = useState(preset === CUSTOM);
   const preview = useSchedulePreview(form.cron, form.timezone);
+  const {
+    specs: inputSpecs,
+    values: inputValues,
+    setValues: setInputValues,
+    missing,
+  } = useWorkflowInputs(form.workflow, schedule ?? undefined);
 
   // A single project is the obvious choice.
   useEffect(() => {
@@ -86,6 +94,7 @@ export function ScheduleForm({
     form.project &&
     form.workflow &&
     preview.isSuccess &&
+    missing.length === 0 &&
     !save.isPending;
 
   return (
@@ -94,7 +103,13 @@ export function ScheduleForm({
       onSubmit={(e) => {
         e.preventDefault();
         if (!canSave) return;
-        save.mutate({ id: schedule?.id, input: form }, { onSuccess: onSaved });
+        save.mutate(
+          {
+            id: schedule?.id,
+            input: { ...form, inputs: inputsToSend(inputSpecs, inputValues) },
+          },
+          { onSuccess: onSaved },
+        );
       }}
     >
       {/* One switch for every control, so a read-only view can't half-edit. */}
@@ -236,6 +251,12 @@ export function ScheduleForm({
             className="min-h-24"
           />
         </Field>
+
+        <InputFields
+          specs={inputSpecs}
+          values={inputValues}
+          onChange={setInputValues}
+        />
 
         <label className="flex items-center gap-2 text-sm">
           <Switch

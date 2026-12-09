@@ -534,3 +534,25 @@ describe("grafana and sentry steps", () => {
     expect(back.nodes[1].sentry).toEqual({ issue: "4512" });
   });
 });
+
+describe("workflow inputs", () => {
+  it("survive a save from the canvas, written above the nodes", () => {
+    const yamlText = `name: start-ready-issues
+inputs:
+  max:
+    description: How many issues to start
+    type: integer
+    default: "2"
+nodes:
+  - id: a
+    bash: echo $INPUT_MAX
+`;
+    const wf = fromYaml(yamlText);
+    expect(wf.inputs?.max?.type).toBe("integer");
+    const out = toYaml(wf);
+    expect(out.indexOf("inputs:")).toBeLessThan(out.indexOf("nodes:"));
+    expect(fromYaml(out).inputs).toEqual(wf.inputs);
+    // A workflow without inputs doesn't gain an empty block.
+    expect(toYaml({ ...wf, inputs: {} })).not.toContain("inputs:");
+  });
+});

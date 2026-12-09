@@ -11,6 +11,8 @@ import {
   useSaveTrigger,
 } from "@/lib/triggers";
 import { Field, OptionSelect, ProjectSelect, WorkflowSelect } from "./fields";
+import { InputFields } from "@/components/runs/InputFields";
+import { inputsToSend, useWorkflowInputs } from "@/lib/workflow-inputs";
 
 type WebhookTrigger = Extract<RunTrigger, { kind: "webhook" }>;
 
@@ -67,6 +69,10 @@ export function WebhookTriggerForm({
     c?.max_concurrent_runs ? String(c.max_concurrent_runs) : "",
   );
   const [enabled, setEnabled] = useState(trigger?.enabled ?? true);
+  const inputs = useWorkflowInputs(workflow, {
+    workflow: trigger?.workflow,
+    inputs: c?.inputs,
+  });
   const save = useSaveTrigger();
 
   const setFilter = (i: number, patch: Partial<FilterRow>) =>
@@ -93,6 +99,7 @@ export function WebhookTriggerForm({
     !!project &&
     !!workflow &&
     !badFilter &&
+    inputs.missing.length === 0 &&
     !save.isPending;
 
   const submit = (e: React.FormEvent) => {
@@ -107,6 +114,7 @@ export function WebhookTriggerForm({
       max_concurrent_runs: maxRuns
         ? Math.min(20, Math.max(1, parseInt(maxRuns, 10) || 1))
         : null,
+      inputs: inputsToSend(inputs.specs, inputs.values, true),
     };
     save.mutate(
       {
@@ -278,6 +286,13 @@ export function WebhookTriggerForm({
             />
           </Field>
         </div>
+
+        <InputFields
+          specs={inputs.specs}
+          values={inputs.values}
+          onChange={inputs.setValues}
+          templates
+        />
 
         <label className="flex items-center gap-2 text-sm">
           <Switch

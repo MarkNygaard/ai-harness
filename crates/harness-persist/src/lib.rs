@@ -138,6 +138,10 @@ pub struct RunSummary {
     /// run, when one did. With no person behind a run, this is who to name.
     #[sqlx(default)]
     pub trigger_id: Option<String>,
+    /// The workflow inputs the run was started with, by name, as text.
+    /// `None` for a run of a workflow without inputs.
+    #[sqlx(default)]
+    pub inputs: Option<Json<std::collections::BTreeMap<String, String>>>,
 }
 
 /// Who set a run in motion, stamped at start time (borrowed for binding).
@@ -569,6 +573,9 @@ const ALTER_RUNS_TRIGGER_ACTOR: &str =
 /// The trigger or schedule that started the run. Idempotent.
 const ALTER_RUNS_TRIGGER_ID: &str =
     "ALTER TABLE harness_workflow_runs ADD COLUMN IF NOT EXISTS trigger_id text";
+/// The workflow inputs a run was started with, by name, as text.
+const ALTER_RUNS_INPUTS: &str =
+    "ALTER TABLE harness_workflow_runs ADD COLUMN IF NOT EXISTS inputs jsonb";
 /// Move the one source label `triggered_by` ever held into its own column.
 ///
 /// That column used to mean "a user id, or the string `linear`", which made it
@@ -726,6 +733,7 @@ impl RunStore {
         sqlx::query(ALTER_RUNS_TRIGGER_ID)
             .execute(&self.pool)
             .await?;
+        sqlx::query(ALTER_RUNS_INPUTS).execute(&self.pool).await?;
         // After the columns exist, never before.
         sqlx::query(MIGRATE_RUNS_LINEAR_TRIGGER)
             .execute(&self.pool)
@@ -1403,6 +1411,21 @@ impl RunStore {
             .collect())
     }
 
+    /// Record the workflow inputs a run was started with, so the run shows
+    /// them and a re-run repeats them.
+    pub async fn set_run_inputs(
+        &self,
+        run_id: &str,
+        inputs: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), PersistError> {
+        sqlx::query("UPDATE harness_workflow_runs SET inputs = $2 WHERE id = $1")
+            .bind(run_id)
+            .bind(Json(inputs))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Rename a run, from inside it: a webhook or schedule names its run before
     /// the run has found out what it will work on. Returns whether the run
     /// exists.
@@ -1578,7 +1601,7 @@ impl RunStore {
                     r.node_count, r.recorded_at,
                     MIN(n.started_at) AS started_at, MAX(n.ended_at) AS ended_at,
                     r.ab_pair_id, r.ab_arm, r.ab_label, r.triggered_by,
-                    r.trigger_source, r.trigger_actor, r.trigger_id
+                    r.trigger_source, r.trigger_actor, r.trigger_id, r.inputs
              FROM harness_workflow_runs r
              LEFT JOIN harness_run_nodes n ON n.run_id = r.id
              GROUP BY r.id
@@ -1602,7 +1625,7 @@ impl RunStore {
                     r.node_count, r.recorded_at,
                     MIN(n.started_at) AS started_at, MAX(n.ended_at) AS ended_at,
                     r.ab_pair_id, r.ab_arm, r.ab_label, r.triggered_by,
-                    r.trigger_source, r.trigger_actor, r.trigger_id
+                    r.trigger_source, r.trigger_actor, r.trigger_id, r.inputs
              FROM harness_workflow_runs r
              LEFT JOIN harness_run_nodes n ON n.run_id = r.id
              WHERE r.project = $1
@@ -1681,7 +1704,7 @@ impl RunStore {
                     r.node_count, r.recorded_at,
                     MIN(n.started_at) AS started_at, MAX(n.ended_at) AS ended_at,
                     r.ab_pair_id, r.ab_arm, r.ab_label, r.triggered_by,
-                    r.trigger_source, r.trigger_actor, r.trigger_id
+                    r.trigger_source, r.trigger_actor, r.trigger_id, r.inputs
              FROM harness_workflow_runs r
              LEFT JOIN harness_run_nodes n ON n.run_id = r.id
              WHERE lower(r.title) = lower($1) OR r.title ILIKE $2 || ' %'
@@ -1704,7 +1727,7 @@ impl RunStore {
                     r.node_count, r.recorded_at,
                     MIN(n.started_at) AS started_at, MAX(n.ended_at) AS ended_at,
                     r.ab_pair_id, r.ab_arm, r.ab_label, r.triggered_by,
-                    r.trigger_source, r.trigger_actor, r.trigger_id
+                    r.trigger_source, r.trigger_actor, r.trigger_id, r.inputs
              FROM harness_workflow_runs r
              LEFT JOIN harness_run_nodes n ON n.run_id = r.id
              WHERE r.ab_pair_id = $1
@@ -1754,7 +1777,7 @@ impl RunStore {
                     r.node_count, r.recorded_at,
                     MIN(n.started_at) AS started_at, MAX(n.ended_at) AS ended_at,
                     r.ab_pair_id, r.ab_arm, r.ab_label, r.triggered_by,
-                    r.trigger_source, r.trigger_actor, r.trigger_id
+                    r.trigger_source, r.trigger_actor, r.trigger_id, r.inputs
              FROM harness_workflow_runs r
              LEFT JOIN harness_run_nodes n ON n.run_id = r.id
              WHERE r.project IS NULL OR btrim(r.project) = ''
@@ -1880,7 +1903,7 @@ impl RunStore {
                     r.node_count, r.recorded_at,
                     MIN(n.started_at) AS started_at, MAX(n.ended_at) AS ended_at,
                     r.ab_pair_id, r.ab_arm, r.ab_label, r.triggered_by,
-                    r.trigger_source, r.trigger_actor, r.trigger_id
+                    r.trigger_source, r.trigger_actor, r.trigger_id, r.inputs
              FROM harness_workflow_runs r
              LEFT JOIN harness_run_nodes n ON n.run_id = r.id
              WHERE r.id = $1

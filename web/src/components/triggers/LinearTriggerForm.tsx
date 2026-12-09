@@ -14,6 +14,8 @@ import {
   useSaveTrigger,
 } from "@/lib/triggers";
 import { Field, OptionSelect, ProjectSelect, WorkflowSelect } from "./fields";
+import { InputFields } from "@/components/runs/InputFields";
+import { inputsToSend, useWorkflowInputs } from "@/lib/workflow-inputs";
 
 type LinearTrigger = Extract<RunTrigger, { kind: "linear" }>;
 
@@ -58,6 +60,10 @@ export function LinearTriggerForm({
   const [baseBranch, setBaseBranch] = useState(c?.base_branch ?? "");
   const [maxRuns, setMaxRuns] = useState(c?.max_concurrent_runs ?? 1);
   const [enabled, setEnabled] = useState(trigger?.enabled ?? true);
+  const inputs = useWorkflowInputs(workflow, {
+    workflow: trigger?.workflow,
+    inputs: c?.inputs,
+  });
 
   const connections = useLinearConnections();
   const discovery = useLinearDiscovery(project || null);
@@ -86,6 +92,7 @@ export function LinearTriggerForm({
     !!state &&
     maxRuns >= 1 &&
     maxRuns <= 20 &&
+    inputs.missing.length === 0 &&
     !save.isPending;
 
   const submit = (e: React.FormEvent) => {
@@ -101,6 +108,7 @@ export function LinearTriggerForm({
       label: label || null,
       base_branch: baseBranch.trim() || null,
       max_concurrent_runs: maxRuns,
+      inputs: inputsToSend(inputs.specs, inputs.values),
     };
     save.mutate(
       {
@@ -248,6 +256,12 @@ export function LinearTriggerForm({
         when the run fails, add a last step with{" "}
         <code className="font-mono">trigger_rule: one_failed</code>.
       </p>
+
+      <InputFields
+        specs={inputs.specs}
+        values={inputs.values}
+        onChange={inputs.setValues}
+      />
 
       <label className="flex items-center gap-2 text-sm">
         <Switch checked={enabled} onCheckedChange={setEnabled} />

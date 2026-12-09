@@ -8,6 +8,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use sqlx::types::Json;
 use sqlx::PgPool;
 
 use crate::PersistError;
@@ -33,6 +34,10 @@ CREATE TABLE IF NOT EXISTS harness_schedules (
 /// Who last saved a schedule, added after the table shipped.
 const ADD_UPDATED_BY: &str =
     "ALTER TABLE harness_schedules ADD COLUMN IF NOT EXISTS updated_by text";
+
+/// The workflow inputs each run of a schedule is started with.
+const ADD_INPUTS: &str =
+    "ALTER TABLE harness_schedules ADD COLUMN IF NOT EXISTS inputs jsonb NOT NULL DEFAULT '{}'::jsonb";
 
 const INDEX_SCHEDULES_DUE: &str = "
 CREATE INDEX IF NOT EXISTS harness_schedules_due
@@ -62,6 +67,8 @@ pub struct Schedule {
     /// Who saved it last: the creator until someone edits it. `None` for a
     /// schedule last saved before this was recorded.
     pub updated_by: Option<String>,
+    /// Values for the workflow's declared inputs, by name, for each run.
+    pub inputs: Json<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// The fields a person sets.
@@ -74,10 +81,12 @@ pub struct ScheduleInput {
     pub timezone: String,
     pub task: String,
     pub enabled: bool,
+    /// Values for the workflow's declared inputs, by name.
+    pub inputs: serde_json::Map<String, serde_json::Value>,
 }
 
 const COLUMNS: &str = "id, name, project, workflow, cron, timezone, task, enabled, next_run_at, \
-     last_run_at, last_run_id, created_by, created_at, updated_at, updated_by";
+     last_run_at, last_run_id, created_by, created_at, updated_at, updated_by, inputs";
 
 /// Postgres-backed store for schedules.
 pub struct ScheduleStore {
@@ -96,6 +105,7 @@ impl ScheduleStore {
     pub async fn from_pool(pool: PgPool) -> Result<Self, PersistError> {
         sqlx::query(CREATE_SCHEDULES).execute(&pool).await?;
         sqlx::query(ADD_UPDATED_BY).execute(&pool).await?;
+        sqlx::query(ADD_INPUTS).execute(&pool).await?;
         sqlx::query(INDEX_SCHEDULES_DUE).execute(&pool).await?;
         Ok(Self { pool })
     }
@@ -130,8 +140,8 @@ impl ScheduleStore {
         let row = sqlx::query_as::<_, Schedule>(&format!(
             "INSERT INTO harness_schedules
                 (id, name, project, workflow, cron, timezone, task, enabled, next_run_at,
-                 created_by, updated_by)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+                 created_by, updated_by, inputs)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11)
              RETURNING {COLUMNS}"
         ))
         .bind(id)
@@ -144,6 +154,7 @@ impl ScheduleStore {
         .bind(input.enabled)
         .bind(next_run_at)
         .bind(created_by)
+        .bind(Json(&input.inputs))
         .fetch_one(&self.pool)
         .await?;
         Ok(row)
@@ -162,7 +173,7 @@ impl ScheduleStore {
             "UPDATE harness_schedules SET
                 name = $2, project = $3, workflow = $4, cron = $5, timezone = $6,
                 task = $7, enabled = $8, next_run_at = $9, updated_at = now(),
-                updated_by = $10
+                updated_by = $10, inputs = $11
              WHERE id = $1
              RETURNING {COLUMNS}"
         ))
@@ -176,6 +187,7 @@ impl ScheduleStore {
         .bind(input.enabled)
         .bind(next_run_at)
         .bind(updated_by)
+        .bind(Json(&input.inputs))
         .fetch_optional(&self.pool)
         .await?;
         Ok(row)
@@ -255,6 +267,7 @@ mod tests {
             timezone: "Europe/Copenhagen".into(),
             task: "Weekly INP report".into(),
             enabled: true,
+            inputs: Default::default(),
         }
     }
 

@@ -1166,6 +1166,10 @@ pub struct CreateRunRequest {
     pub ab_arm: Option<String>,
     #[serde(default)]
     pub ab_label: Option<String>,
+    /// Values for the workflow's declared inputs, by name. Checked against
+    /// the declaration before the run starts; unset ones take their default.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub inputs: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Owned A/B pairing info carried from trigger → `execute_run_task` → persistence.
@@ -2007,6 +2011,7 @@ pub async fn judge_run_pair(
         summaries[0].title.as_deref().unwrap_or(pair_id.as_str())
     );
     let run_req = CreateRunRequest {
+        inputs: Default::default(),
         triggered_by: trigger.user_id.clone(),
         trigger_source: trigger.source.clone(),
         trigger_actor: trigger.actor.clone(),
@@ -2109,6 +2114,17 @@ pub async fn rerun_run(
         Err(_) => None,
     };
     let req = CreateRunRequest {
+        // The same inputs as the original, so a re-run is the same run again.
+        inputs: detail
+            .run
+            .inputs
+            .as_ref()
+            .map(|m| {
+                m.0.iter()
+                    .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+                    .collect()
+            })
+            .unwrap_or_default(),
         triggered_by: trigger.user_id.clone(),
         trigger_source: trigger.source.clone(),
         trigger_actor: trigger.actor.clone(),
@@ -2208,6 +2224,7 @@ pub(crate) async fn start_run_pair(
     let pair_id = format!("ab-{}", now_millis());
     // One arm = the base request with the swap and pairing stamp filled in.
     let arm = |arm: &str, variant: &ModelRef| CreateRunRequest {
+        inputs: Default::default(),
         triggered_by: req.triggered_by.clone(),
         trigger_source: req.trigger_source.clone(),
         trigger_actor: req.trigger_actor.clone(),
@@ -2565,6 +2582,12 @@ async fn start_run_inner(
         ));
     }
 
+    // The workflow's inputs, checked against its declaration: a wrong or
+    // missing value is refused here, before a queue slot or a worktree, rather
+    // than found by the step that reads it.
+    let inputs = harness_dag::resolve_inputs(&workflow.inputs, &req.inputs)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
     // A run on a Linear issue whose team lacks a status the workflow moves it
     // to would fail at that step — for "In Review", after the pull request is
     // open. Refuse it now, before a worktree, a queue slot or a token, and say
@@ -2694,6 +2717,7 @@ async fn start_run_inner(
             toolchains,
             ab,
             trigger,
+            inputs,
             btx,
         )
         .await;
@@ -2728,6 +2752,8 @@ async fn execute_run_task(
     toolchains: Vec<String>,
     ab: Option<AbInfo>,
     trigger: TriggerInfo,
+    // The workflow's inputs, already checked: `INPUT_<NAME>` for every step.
+    inputs: std::collections::BTreeMap<String, String>,
     btx: broadcast::Sender<RunEvent>,
 ) {
     // The workspace is an isolated per-run worktree off the project checkout's
@@ -2769,6 +2795,9 @@ async fn execute_run_task(
                         Some(&trigger.as_trigger()),
                     )
                     .await;
+                if !inputs.is_empty() {
+                    let _ = store.set_run_inputs(&run_id, &inputs).await;
+                }
                 let _ = store
                     .finish_run(&run_id, harness_dag::RunStatus::Failed)
                     .await;
@@ -2935,6 +2964,10 @@ async fn execute_run_task(
         }
         // No Sentry or Grafana credentials: a step reads them through the
         // harness (`harness sentry`, `harness grafana`), which holds them.
+        // The workflow's inputs, one variable each (`max` → `INPUT_MAX`).
+        for (name, value) in &inputs {
+            run_env.insert(harness_dag::input_env_name(name), value.clone());
+        }
         // Inject the project's build env vars into the agent's process env
         // (skipping reserved keys that would break the toolchain/control plane).
         // Process env is the universal delivery — .NET, Node servers, and
@@ -2997,6 +3030,7 @@ async fn execute_run_task(
     let persist_project = Some(project.clone());
     let persist_owner = state.instance_id.clone();
     let persist_trigger = trigger.clone();
+    let persist_inputs = inputs.clone();
     let persist_ab = ab;
     // Map node id → declared artifact path so the forwarder can read each
     // artifact the moment its node finishes (the worktree still exists) and
@@ -3080,6 +3114,9 @@ async fn execute_run_task(
                                 Some(&persist_trigger.as_trigger()),
                             )
                             .await;
+                        if !persist_inputs.is_empty() {
+                            let _ = store.set_run_inputs(&persist_run_id, &persist_inputs).await;
+                        }
                     }
                     RunEvent::NodeStarted {
                         node_id,
@@ -3570,6 +3607,7 @@ mod tests {
 
     fn request(source: Option<&str>) -> CreateRunRequest {
         CreateRunRequest {
+            inputs: Default::default(),
             triggered_by: source.map(|_| "user-1".to_string()),
             trigger_source: source.map(str::to_string),
             trigger_actor: source.map(|_| "Learned facts".to_string()),
