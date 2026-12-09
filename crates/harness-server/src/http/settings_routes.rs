@@ -48,6 +48,7 @@ pub async fn general(_: AdminOnly, Extension(state): Extension<Arc<RunsState>>) 
     };
     Json(json!({
         "linear_project_bindings": linear_projects.as_deref() == Some("true"),
+        "step_confinement": super::misc_routes::confinement_json(),
         // What everything actually uses right now.
         "public_url": state.public_url(),
         // Set here, as opposed to inherited from the environment — so the page

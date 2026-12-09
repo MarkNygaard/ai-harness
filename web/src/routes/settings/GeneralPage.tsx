@@ -4,7 +4,12 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Link } from "react-router-dom";
-import { useGeneralSettings, useSetGeneralSettings } from "@/lib/settings";
+import { Badge } from "@/components/ui/badge";
+import {
+  type StepConfinement,
+  useGeneralSettings,
+  useSetGeneralSettings,
+} from "@/lib/settings";
 import {
   type TriggerSystem,
   useSetTriggerSystem,
@@ -212,6 +217,10 @@ export function GeneralPage() {
         </section>
 
         <TriggerSystemSection />
+
+        {data?.step_confinement && (
+          <ConfinementSection status={data.step_confinement} />
+        )}
       </div>
     </SettingsShell>
   );
@@ -290,6 +299,54 @@ function TriggerSystemSection() {
           {set.isError && (
             <p className="text-[11px] text-destructive">{set.error.message}</p>
           )}
+        </CardContent>
+      </Card>
+    </section>
+  );
+}
+
+/**
+ * Whether steps run confined, read-only: it is set by the server's
+ * environment and the kernel, not here.
+ */
+function ConfinementSection({ status }: { status: StepConfinement }) {
+  const required = status.mode === "require";
+  return (
+    <section className="flex flex-col gap-2">
+      <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        Step isolation
+      </h2>
+      <Card>
+        <CardContent className="flex flex-col gap-2 px-4 py-3.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[13px] font-medium">
+              Filesystem confinement
+            </span>
+            {status.enforced ? (
+              <Badge variant="success">
+                {required ? "Required and enforced" : "Enforced"}
+              </Badge>
+            ) : (
+              <Badge variant="destructive">
+                {required ? "Required, unavailable" : "Not enforced"}
+              </Badge>
+            )}
+          </div>
+          <div className="text-[11px] text-muted-foreground">
+            {status.enforced ? (
+              <>
+                Every step, agents and scripts alike, can write only to its
+                workspace, temp, the shared caches and the agents&apos; own
+                state (Landlock v{status.landlock_abi}).
+              </>
+            ) : (
+              <>Steps can write anywhere the server can: {status.problem}.</>
+            )}{" "}
+            Set by <code className="font-mono">HARNESS_FS_SANDBOX</code> in the
+            server&apos;s environment: <code className="font-mono">off</code>{" "}
+            turns it off, and <code className="font-mono">require</code> keeps
+            the server from starting where steps can&apos;t be confined.
+          </div>
         </CardContent>
       </Card>
     </section>

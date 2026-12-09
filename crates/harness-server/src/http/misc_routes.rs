@@ -13,12 +13,25 @@ pub(crate) async fn health_check(State(state): State<Arc<AppState>>) -> Json<ser
     let runtime_logs = &state.core.server.runtime_logs;
     Json(json!({
         "status": "ok",
+        "step_confinement": confinement_json(),
         "runtime_logs": {
             "state": runtime_logs.state.as_str(),
             "path_hint": runtime_logs.path_hint.clone(),
             "retention_days": runtime_logs.retention_days,
         }
     }))
+}
+
+/// Whether this server's steps run confined (`HARNESS_FS_SANDBOX`), and why
+/// not when they don't. Shared by `/health` and Settings → General.
+pub(crate) fn confinement_json() -> serde_json::Value {
+    let s = harness_agents::confinement_status();
+    json!({
+        "mode": s.mode.as_str(),
+        "enforced": s.enforced,
+        "landlock_abi": s.landlock_abi,
+        "problem": s.problem,
+    })
 }
 
 #[derive(serde::Deserialize)]

@@ -142,6 +142,11 @@ pub fn confine_writes(
         Ok(false) => NOTED.call_once(|| {
             tracing::info!("filesystem confinement for steps is switched off (HARNESS_FS_SANDBOX)")
         }),
+        // `confine_step` has made the spawn fail; say why every time.
+        Err(why) if harness_sandbox::confinement_status().blocks_steps() => tracing::error!(
+            ?why,
+            "step refused: HARNESS_FS_SANDBOX=require and this kernel can't confine it (needs Landlock v2, Linux 5.19+)"
+        ),
         Err(why) => NOTED.call_once(|| {
             tracing::warn!(
                 ?why,
@@ -150,6 +155,8 @@ pub fn confine_writes(
         }),
     }
 }
+
+pub use harness_sandbox::{confinement_status, ConfinementMode, ConfinementStatus};
 
 /// [`confine_writes`] for a step whose environment is a map.
 #[cfg(unix)]

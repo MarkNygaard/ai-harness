@@ -27,16 +27,85 @@ use std::path::{Path, PathBuf};
 /// The switch, read from the server's environment.
 pub const ENV_SWITCH: &str = "HARNESS_FS_SANDBOX";
 
-/// Whether steps are confined: yes unless [`ENV_SWITCH`] says otherwise.
-pub fn enabled() -> bool {
-    switch_allows(std::env::var(ENV_SWITCH).ok().as_deref())
+/// What [`ENV_SWITCH`] asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Confine where the kernel can; run unconfined, and say so, where not.
+    On,
+    /// Never confine.
+    Off,
+    /// Confine, and refuse to start a step where the kernel can't.
+    Require,
 }
 
-fn switch_allows(value: Option<&str>) -> bool {
-    !matches!(
-        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
-        Some("off" | "0" | "false" | "no")
-    )
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::On => "on",
+            Mode::Off => "off",
+            Mode::Require => "require",
+        }
+    }
+}
+
+/// The mode the server's environment asks for; on unless it says otherwise.
+pub fn mode() -> Mode {
+    parse_mode(std::env::var(ENV_SWITCH).ok().as_deref())
+}
+
+/// Whether steps are confined: yes unless [`ENV_SWITCH`] says otherwise.
+pub fn enabled() -> bool {
+    mode() != Mode::Off
+}
+
+fn parse_mode(value: Option<&str>) -> Mode {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("off" | "0" | "false" | "no") => Mode::Off,
+        Some("require" | "required" | "enforce") => Mode::Require,
+        _ => Mode::On,
+    }
+}
+
+/// Whether this server's steps run confined, and if not, why: for
+/// `/health`, the settings page and the startup check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub mode: Mode,
+    /// Steps are confined.
+    pub enforced: bool,
+    /// The kernel's Landlock version, 0 without it.
+    pub landlock_abi: i32,
+    /// Why steps aren't confined, when they aren't.
+    pub problem: Option<String>,
+}
+
+impl Status {
+    /// `require` was asked for and can't be met: no step may start.
+    pub fn blocks_steps(&self) -> bool {
+        self.mode == Mode::Require && !self.enforced
+    }
+}
+
+/// This server's [`Status`].
+pub fn status() -> Status {
+    status_for(mode(), kernel_abi())
+}
+
+fn status_for(mode: Mode, abi: i32) -> Status {
+    let problem = match (mode, abi) {
+        (Mode::Off, _) => Some(format!("switched off ({ENV_SWITCH}=off)")),
+        (_, a) if a <= 0 => Some("the kernel has no Landlock (needs Linux 5.19 or later)".into()),
+        (_, a) if a < 2 => Some(format!(
+            "the kernel's Landlock is v{a}; steps need v2 (Linux 5.19 or later)"
+        )),
+        _ => None,
+    };
+    Status {
+        mode,
+        enforced: problem.is_none(),
+        landlock_abi: abi.max(0),
+        problem,
+    }
 }
 
 /// Directories under `$HOME` a step may write: caches, package stores and the
@@ -320,12 +389,32 @@ pub fn confine_step(
     cwd: &Path,
     env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<bool, Support> {
-    if !enabled() {
+    let mode = mode();
+    if mode == Mode::Off {
         return Ok(false);
     }
-    let confinement = WriteConfinement::prepare(&step_write_allowlist(cwd, env))?;
-    confinement.apply_to(cmd);
-    Ok(true)
+    match WriteConfinement::prepare(&step_write_allowlist(cwd, env)) {
+        Ok(confinement) => {
+            confinement.apply_to(cmd);
+            Ok(true)
+        }
+        Err(why) => {
+            if mode == Mode::Require {
+                // The step must not run unconfined: fail its exec.
+                use std::os::unix::process::CommandExt;
+                // SAFETY: returns an error without touching memory.
+                unsafe {
+                    cmd.pre_exec(|| Err(io::Error::from_raw_os_error(libc::EPERM)));
+                }
+            }
+            Err(why)
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn kernel_abi() -> i32 {
+    0
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -343,12 +432,28 @@ mod tests {
 
     #[test]
     fn on_unless_switched_off() {
-        assert!(switch_allows(None));
-        assert!(switch_allows(Some("1")));
-        assert!(switch_allows(Some("on")));
+        assert_eq!(parse_mode(None), Mode::On);
+        assert_eq!(parse_mode(Some("1")), Mode::On);
+        assert_eq!(parse_mode(Some("on")), Mode::On);
+        assert_eq!(parse_mode(Some(" Require ")), Mode::Require);
         for off in ["off", "0", "false", "no", " OFF "] {
-            assert!(!switch_allows(Some(off)), "{off}");
+            assert_eq!(parse_mode(Some(off)), Mode::Off, "{off}");
         }
+    }
+
+    #[test]
+    fn status_says_why_steps_are_not_confined() {
+        let ok = status_for(Mode::On, 4);
+        assert!(ok.enforced && ok.problem.is_none() && !ok.blocks_steps());
+        let off = status_for(Mode::Off, 4);
+        assert!(!off.enforced && off.problem.unwrap().contains("off"));
+        let old = status_for(Mode::On, 1);
+        assert!(!old.enforced && !old.blocks_steps());
+        assert!(old.problem.unwrap().contains("v1"));
+        let required = status_for(Mode::Require, 0);
+        assert!(required.blocks_steps());
+        assert!(required.problem.unwrap().contains("no Landlock"));
+        assert!(!status_for(Mode::Require, 2).blocks_steps());
     }
 
     #[test]
