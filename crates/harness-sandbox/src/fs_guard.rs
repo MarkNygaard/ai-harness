@@ -217,6 +217,11 @@ pub enum Support {
 
 /// The kernel's Landlock ABI version, or 0 without Landlock.
 #[cfg(target_os = "linux")]
+pub(crate) fn landlock_abi() -> i32 {
+    kernel_abi()
+}
+
+#[cfg(target_os = "linux")]
 fn kernel_abi() -> i32 {
     const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1;
     // SAFETY: a query with a null attribute and size 0, as the kernel

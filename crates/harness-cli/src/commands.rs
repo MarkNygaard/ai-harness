@@ -393,6 +393,10 @@ pub enum Command {
         /// The new title: one line, at most 200 characters
         title: String,
     },
+    /// Run untrusted code from the target with no network, a clean
+    /// environment, resource limits, and writes only to a scratch folder.
+    /// Refuses to run where the kernel can't enforce all of that.
+    Sandbox(SandboxArgs),
 
     /// Execute a prompt non-interactively
     Exec {
@@ -877,6 +881,11 @@ fn parse_runtime_log_started_at(file_name: &str) -> Option<DateTime<Utc>> {
 }
 
 pub async fn run(cli: Cli) -> anyhow::Result<()> {
+    // The sandbox reads no config and logs nothing of its own: its output
+    // is the sandboxed command's.
+    if let Command::Sandbox(args) = cli.command {
+        std::process::exit(run_sandbox(args));
+    }
     let (mut config, config_source) = load_config(cli.config.as_deref())?;
     // Apply env var overrides for all subcommands so that HARNESS_DATA_DIR,
     // HARNESS_PROJECT_ROOT, etc. are respected by gc, rule check, and skill
@@ -923,6 +932,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                 println!("{out}");
             }
         }
+        Command::Sandbox(_) => unreachable!("handled before the config loads"),
         Command::Grafana { action } => {
             // Same grant as `harness linear`; the server adds the token and
             // allows only reads. See `harness_server::grafana_cli`.
@@ -2093,6 +2103,155 @@ mod tests {
 /// inline or from a file, because a planning step writes acceptance criteria to
 /// an artifact and passing that through a shell argument would be an escaping
 /// bug waiting to happen.
+/// `harness sandbox` options.
+#[derive(Debug, clap::Args)]
+pub struct SandboxArgs {
+    /// Only report what this machine can enforce, and exit 1 if not enough
+    #[arg(long)]
+    check: bool,
+    /// The checkout to work on: the working directory, readable
+    /// (defaults to the current directory)
+    #[arg(long)]
+    target: Option<PathBuf>,
+    /// The command's own writable folder; HOME, TMPDIR and
+    /// CARGO_TARGET_DIR point here (defaults to a new temporary folder)
+    #[arg(long)]
+    scratch: Option<PathBuf>,
+    /// Copy the target into the scratch folder and run in the copy, for a
+    /// build that writes into its checkout (lockfiles, node_modules)
+    #[arg(long)]
+    copy: bool,
+    /// Another folder it may read (repeatable)
+    #[arg(long = "read", value_name = "DIR")]
+    read: Vec<PathBuf>,
+    /// Another folder it may write, such as a copy of the checkout (repeatable)
+    #[arg(long = "write", value_name = "DIR")]
+    write: Vec<PathBuf>,
+    /// Pass NAME from this environment, or set NAME=VALUE (repeatable)
+    #[arg(long = "env", value_name = "NAME[=VALUE]")]
+    env: Vec<String>,
+    /// Kill it and everything it started after this many seconds
+    #[arg(long, default_value_t = 600)]
+    timeout: u64,
+    /// CPU seconds per process
+    #[arg(long, default_value_t = 600)]
+    cpu: u64,
+    /// Data size per process, in MiB
+    #[arg(long, default_value_t = 4096)]
+    memory_mb: u64,
+    /// The command and its arguments, after `--`
+    #[arg(last = true)]
+    command: Vec<std::ffi::OsString>,
+}
+
+/// `harness sandbox`: the command's exit code, or 125 when the sandbox
+/// couldn't be set up (as `env` and `timeout` use for their own failures).
+/// The refusal names the reason, so an agent can say why it kept a finding
+/// unconfirmed. See `harness_sandbox::exec_sandbox`.
+fn run_sandbox(args: SandboxArgs) -> i32 {
+    use harness_sandbox::exec_sandbox::{self as sb, Limits, Request};
+    const SETUP_FAILED: i32 = 125;
+    let caps = sb::capabilities();
+    if args.check {
+        return match caps.problem() {
+            None => {
+                println!("enforced: {}", caps.describe());
+                0
+            }
+            Some(problem) => {
+                println!("not available: {problem}");
+                1
+            }
+        };
+    }
+    let refuse = |why: &str| {
+        eprintln!("harness sandbox: refusing to run: {why}");
+        SETUP_FAILED
+    };
+    let Some((program, rest)) = args.command.split_first() else {
+        return refuse("no command given; put it after `--`");
+    };
+    let target = match args.target.map_or_else(std::env::current_dir, Ok) {
+        Ok(t) => t,
+        Err(e) => return refuse(&format!("no working directory: {e}")),
+    };
+    let target = match target.canonicalize() {
+        Ok(t) => t,
+        Err(e) => return refuse(&format!("{}: {e}", target.display())),
+    };
+    let scratch = match args.scratch {
+        Some(dir) => dir,
+        None => {
+            let base = std::env::var_os("TMPDIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir);
+            let dir = base.join(format!(
+                "harness-sandbox-{}-{}",
+                std::process::id(),
+                chrono::Utc::now().timestamp_millis()
+            ));
+            eprintln!("harness sandbox: scratch folder {}", dir.display());
+            dir
+        }
+    };
+    // Absolute, so HOME and TMPDIR mean the same in every directory: gcc,
+    // for one, ignores a relative TMPDIR.
+    if let Err(e) = std::fs::create_dir_all(&scratch) {
+        return refuse(&format!("creating {}: {e}", scratch.display()));
+    }
+    let scratch = match scratch.canonicalize() {
+        Ok(s) => s,
+        Err(e) => return refuse(&format!("{}: {e}", scratch.display())),
+    };
+    // The original stays readable, so a path into it still resolves.
+    let mut read = args.read;
+    let target = if args.copy {
+        let copy = scratch.join("target");
+        let copied = std::process::Command::new("cp")
+            .arg("-a")
+            .arg(&target)
+            .arg(&copy)
+            .status();
+        if !copied.is_ok_and(|s| s.success()) {
+            return refuse(&format!(
+                "copying {} into the scratch folder failed",
+                target.display()
+            ));
+        }
+        read.push(target);
+        copy
+    } else {
+        target
+    };
+    let req = Request {
+        program: program.clone(),
+        args: rest.to_vec(),
+        target,
+        scratch,
+        read,
+        write: args.write,
+        env: args.env,
+        timeout: std::time::Duration::from_secs(args.timeout),
+        limits: Limits {
+            cpu_secs: args.cpu,
+            data_bytes: args.memory_mb.saturating_mul(1 << 20),
+            ..Limits::default()
+        },
+    };
+    match sb::run(&req) {
+        Ok(outcome) => {
+            if outcome == sb::Outcome::TimedOut {
+                eprintln!(
+                    "harness sandbox: killed after {}s (--timeout)",
+                    args.timeout
+                );
+            }
+            outcome.code()
+        }
+        Err(why) => refuse(&why),
+    }
+}
+
 async fn run_linear_action(action: LinearAction) -> anyhow::Result<String> {
     let out = match action {
         LinearAction::CreateSubIssue {

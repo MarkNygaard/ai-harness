@@ -19,6 +19,7 @@ harness-rules = { workspace = true }
 harness-observe = { workspace = true }
 harness-runner = { workspace = true }
 harness-dag = { workspace = true }
+harness-sandbox = { workspace = true }
 tokio = { workspace = true }
 clap = { workspace = true }
 serde = { workspace = true }

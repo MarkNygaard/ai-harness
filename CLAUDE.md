@@ -225,6 +225,13 @@ tests are the source of truth.*
   in `harness_sandbox::WRITABLE_ENV` (a test enforces it). On by default;
   `HARNESS_FS_SANDBOX=off` disables it; a kernel without Landlock v2 runs steps
   unconfined and logs it once.
+- **`harness sandbox`** (`harness_sandbox::exec_sandbox`) is the stricter,
+  opt-in one for code a step doesn't trust (an audit target's build): Landlock
+  on reads as well as writes, a seccomp filter allowing only Unix and netlink
+  sockets and refusing io_uring, an allowlisted environment, rlimits and a timeout. It **fails
+  closed** (exit 125) where the kernel can't enforce that; keep it that way, an
+  audit reads a refusal as "unverified". Everything it does in the child is
+  prepared before `fork`, so the `pre_exec` closure only makes system calls.
 - **Multi-repo prompts** — in a multi-repo run the workspace root is not a git
   repo, so `LocalRunner::run_prompt` prepends a workspace-layout block to every
   `prompt`/`command`/loop node (`workspace_layout_preamble`, keyed on
