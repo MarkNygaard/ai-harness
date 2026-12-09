@@ -18,6 +18,17 @@ export interface ConcurrencySettings {
   host_parallelism: number;
 }
 
+/** Whether this server's steps run confined to writing where a step may. */
+export interface StepConfinement {
+  /** `HARNESS_FS_SANDBOX`: `on` (the default), `off`, or `require`. */
+  mode: "on" | "off" | "require";
+  enforced: boolean;
+  /** The kernel's Landlock version, 0 without it. */
+  landlock_abi: number;
+  /** Why steps aren't confined, when they aren't. */
+  problem: string | null;
+}
+
 export interface GeneralSettings {
   /** What everything actually uses right now. */
   public_url: string | null;
@@ -27,6 +38,7 @@ export interface GeneralSettings {
   concurrency: ConcurrencySettings;
   /** Whether Linear bindings may be narrowed to one Linear project (off by default). */
   linear_project_bindings: boolean;
+  step_confinement?: StepConfinement;
 }
 
 /**

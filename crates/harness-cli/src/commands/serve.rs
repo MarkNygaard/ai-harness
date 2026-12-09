@@ -83,6 +83,17 @@ pub async fn run(
         );
     }
 
+    // Steps confined or not is reported on /health and Settings → General;
+    // with HARNESS_FS_SANDBOX=require an unconfinable host doesn't start at
+    // all, rather than accept runs whose every step would fail.
+    let confinement = harness_agents::confinement_status();
+    if confinement.blocks_steps() {
+        anyhow::bail!(
+            "HARNESS_FS_SANDBOX=require, but steps can't be confined here: {}",
+            confinement.problem.as_deref().unwrap_or("unknown reason")
+        );
+    }
+
     // Collect projects from config file `[[projects]]` entries.
     let mut parsed_projects: Vec<harness_core::config::ProjectEntry> = Vec::new();
     let mut config_default_name: Option<String> = None;

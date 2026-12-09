@@ -1,6 +1,9 @@
 pub mod exec_sandbox;
 pub mod fs_guard;
 pub use fs_guard::{confine_step, step_write_allowlist, Support, WRITABLE_ENV};
+pub use fs_guard::{
+    status as confinement_status, Mode as ConfinementMode, Status as ConfinementStatus,
+};
 
 use harness_core::config::agents::SandboxMode;
 use harness_core::error::SandboxError;

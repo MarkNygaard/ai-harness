@@ -224,7 +224,10 @@ tests are the source of truth.*
   it runs unconfined. A cache env var added to `caches::DEPS_ENV` must also go
   in `harness_sandbox::WRITABLE_ENV` (a test enforces it). On by default;
   `HARNESS_FS_SANDBOX=off` disables it; a kernel without Landlock v2 runs steps
-  unconfined and logs it once.
+  unconfined and logs it once, and `HARNESS_FS_SANDBOX=require` makes
+  `harness serve` refuse to start there instead. Whether steps are confined is
+  `harness_sandbox::fs_guard::status()`, shown on `/health` and Settings →
+  General.
 - **`harness sandbox`** (`harness_sandbox::exec_sandbox`) is the stricter,
   opt-in one for code a step doesn't trust (an audit target's build): Landlock
   on reads as well as writes, a seccomp filter allowing only Unix and netlink

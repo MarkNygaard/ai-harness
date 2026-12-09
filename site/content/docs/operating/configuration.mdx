@@ -35,7 +35,7 @@ have to think about.
 | `HARNESS_DISPLAY_TZ` | none | Timezone for rendered timestamps. |
 | `HARNESS_MODEL_CATALOG` | `$HARNESS_DATA_DIR/model-catalog.json` if present | A file of extra models and prices, read without a restart. See [adding a model without a release](#adding-a-model-without-a-release). |
 | `HARNESS_USAGE_LIMIT_MAX_WAIT_MINS` | 360 | When an agent hits its subscription's usage limit and reports when the limit resets, the step waits for the reset and runs again rather than failing. This is the longest it waits. A later reset, such as a weekly limit, fails the step. `0` turns waiting off. |
-| `HARNESS_FS_SANDBOX` | on | Confines every step, agents and `bash`/`script` bodies alike, to writing only in its workspace, the git directories behind it, temp, the shared caches and the agents' own state. Everything else, toolchains included, stays readable but not writable. `off` turns it off. Needs Linux 5.19 or later; on an older kernel steps run unconfined and the server logs that once. See [step confinement](#step-confinement). |
+| `HARNESS_FS_SANDBOX` | on | Confines every step, agents and `bash`/`script` bodies alike, to writing only in its workspace, the git directories behind it, temp, the shared caches and the agents' own state. Everything else, toolchains included, stays readable but not writable. `off` turns it off. `require` refuses to start the server where the kernel can't confine steps. Needs Linux 5.19 or later; on an older kernel steps run unconfined and the server logs that once. See [step confinement](#step-confinement). |
 
 GitHub credentials are also read from the environment as a fallback:
 `GITHUB_TOKEN` or `GH_TOKEN`, and `GITHUB_WEBHOOK_SECRET`. Per-project
@@ -153,6 +153,12 @@ Everything else is readable and executable but not writable: the
 toolchains mise provisioned, `/usr`, other runs' worktrees and the clones'
 working trees. A step that tries gets "permission denied", which is what keeps
 an agent from overwriting a shared tool.
+
+Settings → General shows whether this server's steps are confined, and why not
+when they aren't; `GET /health` reports the same under `step_confinement`. A
+kernel without Landlock v2 runs steps unconfined by default. Where that isn't
+acceptable, set `HARNESS_FS_SANDBOX=require`: the server then refuses to start
+on such a host, and names the reason, instead of running steps unprotected.
 
 A workflow that writes somewhere else on purpose should use `$HARNESS_CACHE_DIR`
 for what outlives the run and `$ARTIFACTS_DIR` or `/tmp` for what doesn't. To
