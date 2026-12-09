@@ -158,6 +158,11 @@ A workflow that writes somewhere else on purpose should use `$HARNESS_CACHE_DIR`
 for what outlives the run and `$ARTIFACTS_DIR` or `/tmp` for what doesn't. To
 turn confinement off for a whole server, set `HARNESS_FS_SANDBOX=off`.
 
+Confinement keeps a step from damaging the server; it doesn't stop a step from
+reading or from using the network. To run code you don't trust, such as the
+project a security audit is checking, use
+[`harness sandbox`](/docs/operating/cli#harness-sandbox) inside the step.
+
 ## Health
 
 `GET /health` returns liveness plus runtime-log state. It is what Kubernetes

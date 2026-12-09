@@ -199,6 +199,67 @@ One line, at most 200 characters. The run is the one whose grant the step
 holds, so a step can only rename its own run. The name stays when the run
 finishes.
 
+## `harness sandbox`
+
+Run code you don't trust, such as the project a security audit is checking,
+with its network cut off and its reach limited to one scratch folder. A step
+that wants to confirm a finding by building or running the target runs that
+command through `harness sandbox`.
+
+```bash
+# What this machine can enforce; exits 1 if it can't enforce enough
+harness sandbox --check
+
+# Run the tests of the checkout in the current directory
+harness sandbox --copy -- npm test
+
+# Your own scratch folder, a longer timeout, one variable passed in
+harness sandbox --scratch "$ARTIFACTS_DIR/poc" --timeout 1800 --env RUST_LOG -- cargo test --offline
+```
+
+The command runs:
+
+- **with no network.** A seccomp filter refuses every socket but a Unix or
+  netlink one, and io_uring. On Linux 6.7 or later, Landlock also refuses
+  every TCP connect and bind. Unix sockets still work, so a service listening
+  on one (a local DNS resolver, the Docker socket if it is mounted) is
+  reachable.
+- **with a clean environment.** It starts empty and gets only `PATH`, locale
+  and terminal settings, and the variables that locate a toolchain
+  (`RUSTUP_HOME`, `JAVA_HOME` and similar). `HOME`, `TMPDIR` and
+  `CARGO_TARGET_DIR` point into the scratch folder. No token, key or run grant
+  gets through unless you name it with `--env`.
+- **reading only** the target, the system folders (`/usr`, `/etc`, `/opt` and
+  so on), the toolchains under the home folder (`~/.rustup`,
+  `~/.local/share/mise`, `~/.cargo/bin` and similar), and package caches. Not
+  the agents' logins, `~/.config/gh`, `~/.cargo/credentials.toml`, or other
+  runs' worktrees.
+- **writing only** to the scratch folder and any `--write` folder. The target
+  is read-only; `--copy` copies it into the scratch folder and runs there, for
+  a build that writes lockfiles or `node_modules` into its checkout.
+- **under limits.** CPU time (`--cpu`, 600 s), data size (`--memory-mb`,
+  4096), file size (1 GiB), processes, and no core dumps. After `--timeout`
+  (600 s) it and everything it started are killed.
+- **with no inherited file descriptors** beyond stdin, stdout and stderr.
+
+It exits with the command's exit code: 128 plus the signal if a signal killed
+it, and 124 on a timeout. Without `--scratch` it makes a new folder under
+`$TMPDIR` and prints its path.
+
+<Callout type="warn">
+It **fails closed**. Where the kernel can't enforce all of the above (Landlock
+v2 needs Linux 5.19 or later), it refuses with exit code 125 and says why,
+rather than running the command with less protection. A workflow should treat
+that as "couldn't verify", not as a pass.
+</Callout>
+
+Dependencies have to be on the machine already, since nothing can be
+downloaded inside: fetch them in an earlier step, outside the sandbox, and
+build offline inside it (`cargo test --offline`, `npm ci --offline`).
+
+Landlock doesn't cover file metadata, so the command can still change the
+timestamps of files it can read. It can't change their contents.
+
 ## `harness admin`
 
 Break-glass account recovery.
