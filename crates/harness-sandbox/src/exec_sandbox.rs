@@ -62,6 +62,10 @@ pub struct Policy {
     /// Read, write, create and delete anything under these.
     pub writable: Vec<PathBuf>,
     pub limits: Limits,
+    /// Leave the network on: internet sockets and TCP are allowed. Meant
+    /// for installing dependencies, which needs to download; everything else
+    /// (reads, writes, environment, limits) is enforced as always.
+    pub network: bool,
 }
 
 /// The folders under `home` a toolchain may need to read, never `home`
@@ -137,16 +141,20 @@ impl Capabilities {
         }
     }
 
-    /// One line on what is enforced.
-    pub fn describe(&self) -> String {
+    /// One line on what is enforced, with the network on or off.
+    pub fn describe(&self, network: bool) -> String {
         let mut parts = vec![
-            "no sockets but Unix and netlink (seccomp)".to_string(),
+            if network {
+                "NETWORK ON (--network): internet sockets allowed".to_string()
+            } else {
+                "no sockets but Unix and netlink (seccomp)".to_string()
+            },
             format!(
                 "reads and writes confined (Landlock v{})",
                 self.landlock_abi
             ),
         ];
-        if self.landlock_abi >= 4 {
+        if self.landlock_abi >= 4 && !network {
             parts.push("TCP connect/bind refused (Landlock)".into());
         }
         if self.landlock_abi >= 6 {
@@ -226,7 +234,10 @@ mod filter {
     /// Unix or netlink one with `EACCES`, and allows the rest. An allowlist,
     /// so vsock, TIPC and whatever families come later are refused too.
     /// Netlink stays for the C library's `getaddrinfo` and `getifaddrs`.
-    pub fn program() -> Vec<libc::sock_filter> {
+    ///
+    /// With `network`, sockets of every family are allowed; io_uring stays
+    /// refused, since it is not needed for that and is a large attack surface.
+    pub fn program(network: bool) -> Vec<libc::sock_filter> {
         let deny = RET_ERRNO | libc::EACCES as u32;
         let mut p = vec![
             op(LD_W_ABS, 0, 0, OFF_ARCH),
@@ -238,6 +249,21 @@ mod filter {
             // Jump over the next instruction to a deny placed right after it.
             p.push(op(JGE_K, 0, 1, bit));
             p.push(op(RET_K, 0, 0, deny));
+        }
+        if network {
+            //   i+0 JEQ setup    -> deny
+            //   i+1 JEQ enter    -> deny
+            //   i+2 JEQ register -> deny
+            //   i+3 RET allow
+            //   i+4 RET deny
+            p.extend([
+                op(JEQ_K, 3, 0, IO_URING_SETUP),
+                op(JEQ_K, 2, 0, IO_URING_ENTER),
+                op(JEQ_K, 1, 0, IO_URING_REGISTER),
+                op(RET_K, 0, 0, RET_ALLOW),
+                op(RET_K, 0, 0, deny),
+            ]);
+            return p;
         }
         // From here: [socket?] [uring x3] allow | arg check... | deny
         //   i+0 JEQ socket   -> i+5
@@ -293,7 +319,7 @@ pub fn prepare(policy: &Policy) -> Result<Prepared, String> {
     let fs = ABI::V3;
     let build = || -> Result<Option<std::os::fd::OwnedFd>, landlock::RulesetError> {
         let mut attr = Ruleset::default().handle_access(AccessFs::from_all(fs))?;
-        if caps.landlock_abi >= 4 {
+        if caps.landlock_abi >= 4 && !policy.network {
             // Handled with no rule allowing any port: every TCP connect and
             // bind is refused.
             attr = attr.handle_access(AccessNet::from_all(ABI::V4))?;
@@ -344,7 +370,7 @@ pub fn prepare(policy: &Policy) -> Result<Prepared, String> {
     };
     Ok(Prepared {
         ruleset,
-        filter: filter::program().into_boxed_slice(),
+        filter: filter::program(policy.network).into_boxed_slice(),
         rlimits: [
             clamp(libc::RLIMIT_CPU, l.cpu_secs),
             clamp(libc::RLIMIT_DATA, l.data_bytes),
@@ -476,6 +502,21 @@ pub const ENV_PASSED: &[&str] = &[
     "CHROME_PATH",
 ];
 
+/// Passed as well with `--network`: a host that reaches the internet
+/// through a proxy needs them to download anything.
+pub const ENV_PASSED_WITH_NETWORK: &[&str] = &[
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+];
+
+/// Readable as well with `--network`: where `/etc/resolv.conf` points on a
+/// host running systemd-resolved.
+pub const NETWORK_READABLE: &[&str] = &["/run/systemd/resolve"];
+
 /// Variables naming a folder of installed tools or downloaded packages,
 /// which the command may read (never write): what lets an offline build use
 /// dependencies fetched before it. A cache that also holds credentials, like
@@ -521,6 +562,8 @@ pub struct Request {
     /// killed.
     pub timeout: std::time::Duration,
     pub limits: Limits,
+    /// See [`Policy::network`].
+    pub network: bool,
 }
 
 /// How a sandboxed command ended.
@@ -551,6 +594,7 @@ impl Outcome {
 pub fn environment(
     scratch: &Path,
     home: Option<&Path>,
+    network: bool,
     extra: &[String],
     lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Vec<(String, std::ffi::OsString)> {
@@ -558,6 +602,13 @@ pub fn environment(
         .iter()
         .filter_map(|k| lookup(k).map(|v| (k.to_string(), v)))
         .collect();
+    if network {
+        env.extend(
+            ENV_PASSED_WITH_NETWORK
+                .iter()
+                .filter_map(|k| lookup(k).map(|v| (k.to_string(), v))),
+        );
+    }
     if let Some(home) = home {
         for (var, dir) in [
             ("RUSTUP_HOME", ".rustup"),
@@ -616,10 +667,21 @@ pub fn run(req: &Request) -> Result<Outcome, String> {
     readable.extend(req.read.iter().cloned());
     let mut writable = vec![req.scratch.clone()];
     writable.extend(req.write.iter().cloned());
+    if req.network {
+        // On a systemd host /etc/resolv.conf links into /run, and Landlock
+        // checks the link's target: without this, names don't resolve.
+        readable.extend(
+            NETWORK_READABLE
+                .iter()
+                .map(PathBuf::from)
+                .filter(|p| p.exists()),
+        );
+    }
     let policy = Policy {
         readable,
         writable,
         limits: req.limits,
+        network: req.network,
     };
     let prepared = prepare(&policy)?;
 
@@ -630,6 +692,7 @@ pub fn run(req: &Request) -> Result<Outcome, String> {
         .envs(environment(
             &req.scratch,
             home.as_deref(),
+            req.network,
             &req.env,
             &lookup,
         ));
@@ -707,6 +770,7 @@ mod tests {
             readable,
             writable: vec![scratch.to_path_buf()],
             limits: Limits::default(),
+            network: false,
         }
     }
 
@@ -793,7 +857,11 @@ PY"#;
 
     /// Runs the filter the way the kernel would, on one system call.
     fn verdict(arch: u32, nr: u32, arg0: u32) -> u32 {
-        let p = filter::program();
+        verdict_with(false, arch, nr, arg0)
+    }
+
+    fn verdict_with(network: bool, arch: u32, nr: u32, arg0: u32) -> u32 {
+        let p = filter::program(network);
         let mut acc = 0u32;
         let mut pc = 0usize;
         loop {
@@ -887,7 +955,10 @@ PY"#;
             seccomp: true,
         };
         assert!(full.problem().is_none());
-        assert!(full.describe().contains("abstract Unix"));
+        assert!(full.describe(false).contains("abstract Unix"));
+        assert!(full.describe(false).contains("TCP connect/bind refused"));
+        let on = full.describe(true);
+        assert!(on.starts_with("NETWORK ON") && !on.contains("TCP connect/bind refused"));
     }
 
     #[test]
@@ -899,7 +970,13 @@ PY"#;
             "FOO" => Some("bar".into()),
             _ => None,
         };
-        let env = environment(Path::new("/s"), None, &["FOO".into(), "X=1".into()], &vars);
+        let env = environment(
+            Path::new("/s"),
+            None,
+            false,
+            &["FOO".into(), "X=1".into()],
+            &vars,
+        );
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         assert_eq!(get("PATH"), Some("/usr/bin".into()));
         assert_eq!(get("HOME"), Some("/s".into()));
@@ -927,6 +1004,7 @@ PY"#;
             env: vec![],
             timeout: std::time::Duration::from_secs(secs),
             limits: Limits::default(),
+            network: false,
         };
         assert_eq!(super::run(&req("exit 7", 30)).unwrap(), Outcome::Exited(7));
         assert_eq!(
@@ -944,5 +1022,70 @@ PY"#;
             Outcome::TimedOut
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn with_network_sockets_are_allowed_and_io_uring_is_not() {
+        const ARCH: u32 = 0xC000_003E;
+        const ALLOW: u32 = 0x7fff_0000;
+        let eacces = 0x0005_0000 | libc::EACCES as u32;
+        let socket = libc::SYS_socket as u32;
+        for family in [libc::AF_INET, libc::AF_INET6, libc::AF_UNIX] {
+            assert_eq!(verdict_with(true, ARCH, socket, family as u32), ALLOW);
+        }
+        for nr in [425, 426, 427] {
+            assert_eq!(verdict_with(true, ARCH, nr, 0), eacces, "io_uring {nr}");
+        }
+        assert_eq!(
+            verdict_with(true, ARCH, 0x4000_0000 | socket, 2),
+            eacces,
+            "x32"
+        );
+        assert_eq!(verdict_with(true, 0x4000_0003, socket, 2), 0x8000_0000);
+    }
+
+    #[test]
+    fn proxies_pass_only_with_network() {
+        let vars = |k: &str| match k {
+            "HTTPS_PROXY" => Some("http://proxy:3128".into()),
+            _ => None,
+        };
+        let has = |network| {
+            environment(Path::new("/s"), None, network, &[], &vars)
+                .iter()
+                .any(|(n, _)| n == "HTTPS_PROXY")
+        };
+        assert!(has(true));
+        assert!(!has(false));
+    }
+
+    #[test]
+    fn with_network_an_internet_socket_opens_but_secrets_stay_unreadable() {
+        if !enforced() {
+            return;
+        }
+        let target = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let secret = tempfile::tempdir().unwrap();
+        std::fs::write(secret.path().join("token"), "hunter2").unwrap();
+        let mut p = policy(target.path(), scratch.path());
+        p.network = true;
+        if Command::new("python3").arg("-V").output().is_err() {
+            eprintln!("skipping: no python3");
+            return;
+        }
+        let script = format!(
+            "python3 -c 'import socket; socket.socket(socket.AF_INET, socket.SOCK_STREAM); print(\"inet OPEN\")'; \
+             (cat {}/token 2>/dev/null && echo READ-SECRET || true)",
+            secret.path().display()
+        );
+        let (ok, out) = sh(&p, &script);
+        assert!(ok, "{out}");
+        assert!(out.contains("inet OPEN"), "{out}");
+        assert!(
+            !out.contains("hunter2") && !out.contains("READ-SECRET"),
+            "{out}"
+        );
     }
 }

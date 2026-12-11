@@ -2127,6 +2127,11 @@ pub struct SandboxArgs {
     /// Another folder it may write, such as a copy of the checkout (repeatable)
     #[arg(long = "write", value_name = "DIR")]
     write: Vec<PathBuf>,
+    /// Leave the network on, for installing dependencies: everything else
+    /// (reads, writes, environment, limits) stays enforced. Never for
+    /// running code you are checking.
+    #[arg(long)]
+    network: bool,
     /// Pass NAME from this environment, or set NAME=VALUE (repeatable)
     #[arg(long = "env", value_name = "NAME[=VALUE]")]
     env: Vec<String>,
@@ -2155,7 +2160,7 @@ fn run_sandbox(args: SandboxArgs) -> i32 {
     if args.check {
         return match caps.problem() {
             None => {
-                println!("enforced: {}", caps.describe());
+                println!("enforced: {}", caps.describe(args.network));
                 0
             }
             Some(problem) => {
@@ -2223,6 +2228,12 @@ fn run_sandbox(args: SandboxArgs) -> i32 {
     } else {
         target
     };
+    if args.network {
+        eprintln!(
+            "harness sandbox: NETWORK ON (--network): the command can reach the internet; \
+             reads, writes, environment and limits are still enforced"
+        );
+    }
     let req = Request {
         program: program.clone(),
         args: rest.to_vec(),
@@ -2237,6 +2248,7 @@ fn run_sandbox(args: SandboxArgs) -> i32 {
             data_bytes: args.memory_mb.saturating_mul(1 << 20),
             ..Limits::default()
         },
+        network: args.network,
     };
     match sb::run(&req) {
         Ok(outcome) => {

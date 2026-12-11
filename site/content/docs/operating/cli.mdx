@@ -254,8 +254,21 @@ that as "couldn't verify", not as a pass.
 </Callout>
 
 Dependencies have to be on the machine already, since nothing can be
-downloaded inside: fetch them in an earlier step, outside the sandbox, and
-build offline inside it (`cargo test --offline`, `npm ci --offline`).
+downloaded inside. Install them first with `--network`, which leaves the
+network on and enforces everything else: the clean environment, the read and
+write limits and the resource limits. Then build and run offline without it:
+
+```bash
+# Install with the network on, into a copy, with no credentials in reach
+harness sandbox --network --target "$COPY" --write "$COPY" -- pnpm install --frozen-lockfile
+# Then run the code with the network off
+harness sandbox --target "$COPY" --write "$COPY" -- pnpm test
+```
+
+`--network` is for downloading dependencies, never for running the code
+you are checking: with it, that code could send what it reads anywhere. With
+it, `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are passed through as well, and
+the sandbox says on stderr that the network is on.
 
 Landlock doesn't cover file metadata, so the command can still change the
 timestamps of files it can read. It can't change their contents.
