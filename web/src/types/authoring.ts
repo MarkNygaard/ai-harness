@@ -137,6 +137,29 @@ export interface WorkflowInputSpec {
   options?: string[];
 }
 
+/** How much a workflow has been run, counted by the name runs started under. */
+export interface WorkflowUsage {
+  /** Every run on record. */
+  runs: number;
+  /** The runs among them in the last `recent_days` days. */
+  recent_runs: number;
+  recent_days: number;
+  /** Absent when it has never run. */
+  last_run_at?: string;
+  last_run_id?: string;
+  last_status?: string;
+}
+
+/** Something set up to start a workflow without a person choosing it. */
+export interface WorkflowStarter {
+  /** `workflow`: another workflow's report starts it from its Apply button. */
+  kind: "trigger" | "schedule" | "linear" | "workflow";
+  name: string;
+  project?: string;
+  /** False when it is switched off. */
+  enabled: boolean;
+}
+
 export interface WorkflowSummary {
   name: string;
   source: AuthoringSource;
@@ -161,6 +184,10 @@ export interface WorkflowSummary {
    * here. Read from the local record, so it is right with the registry down.
    */
   installed?: InstalledWorkflow | null;
+  /** Absent when the server has no run history to read. */
+  usage?: WorkflowUsage;
+  /** The triggers, schedules and bindings that start it. Absent: none. */
+  starters?: WorkflowStarter[];
 }
 
 export interface WorkflowSource {

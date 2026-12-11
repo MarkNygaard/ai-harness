@@ -212,6 +212,21 @@ pub struct ModelTokenSum {
     pub cache_write: i64,
 }
 
+/// How much one workflow has been run, by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, sqlx::FromRow)]
+pub struct WorkflowUsage {
+    #[serde(skip)]
+    pub workflow_name: String,
+    /// Every run of it on record.
+    pub runs: i64,
+    /// The runs among them since the caller's cutoff.
+    pub recent_runs: i64,
+    /// When the most recent run started or last changed status.
+    pub last_run_at: DateTime<Utc>,
+    pub last_run_id: String,
+    pub last_status: String,
+}
+
 /// One finished run, as the dashboard's metrics read it.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct DashboardRun {
@@ -1813,6 +1828,31 @@ impl RunStore {
         Ok(rows)
     }
 
+    /// Run counts and the latest run for every workflow that has ever run,
+    /// with `recent_runs` counting those recorded since `since`.
+    ///
+    /// Keyed on the name a run was started under: a renamed workflow starts
+    /// from nothing, and one recreated under an old name inherits its runs.
+    pub async fn workflow_usage(
+        &self,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<WorkflowUsage>, PersistError> {
+        let rows = sqlx::query_as::<_, WorkflowUsage>(
+            "SELECT workflow_name,
+                    COUNT(*)::BIGINT AS runs,
+                    COUNT(*) FILTER (WHERE recorded_at >= $1)::BIGINT AS recent_runs,
+                    MAX(recorded_at) AS last_run_at,
+                    (ARRAY_AGG(id ORDER BY recorded_at DESC, id))[1] AS last_run_id,
+                    (ARRAY_AGG(status ORDER BY recorded_at DESC, id))[1] AS last_status
+             FROM harness_workflow_runs
+             GROUP BY workflow_name",
+        )
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
     /// Finished runs recorded since `since`, for the dashboard's metrics:
     /// optionally one project's, never the harness's own `excluded` workflows.
     pub async fn dashboard_runs(
@@ -2215,6 +2255,42 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn workflow_usage_counts_runs_and_names_the_latest() {
+        let Some(url) = db_url() else {
+            eprintln!("skipping: HARNESS_DATABASE_URL not set");
+            return;
+        };
+        let store = RunStore::connect(&url).await.expect("connect");
+        let ts = chrono::Utc::now().timestamp_nanos_opt().unwrap();
+        let mut report = sample_report();
+        report.workflow = format!("usage-{ts}");
+        let (first, second) = (format!("use-a-{ts}"), format!("use-b-{ts}"));
+        for id in [&first, &second] {
+            store
+                .record_run(id, None, None, Some("proj-a"), &report)
+                .await
+                .expect("record");
+        }
+
+        let find = |rows: Vec<WorkflowUsage>| {
+            rows.into_iter()
+                .find(|u| u.workflow_name == report.workflow)
+                .expect("the workflow has usage")
+        };
+        let hour_ago = chrono::Utc::now() - chrono::Duration::hours(1);
+        let usage = find(store.workflow_usage(hour_ago).await.unwrap());
+        assert_eq!((usage.runs, usage.recent_runs), (2, 2));
+        assert_eq!(usage.last_run_id, second);
+        assert_eq!(usage.last_status, "completed");
+
+        // A cutoff after both runs: still counted, no longer recent.
+        let later = chrono::Utc::now() + chrono::Duration::hours(1);
+        let usage = find(store.workflow_usage(later).await.unwrap());
+        assert_eq!((usage.runs, usage.recent_runs), (2, 0));
     }
 
     #[tokio::test]
