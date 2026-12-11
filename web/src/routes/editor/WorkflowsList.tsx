@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   IconBinaryTree2,
+  IconBolt,
   IconBulb,
+  IconClock,
   IconLayoutGrid,
   IconLayoutList,
   IconPlus,
@@ -12,14 +14,36 @@ import { PersonBadge } from "@/components/PersonBadge";
 import { PublishDialog } from "@/components/editor/PublishDialog";
 import { RecentlyDeleted } from "@/components/editor/RecentlyDeleted";
 import { SettingsShell } from "@/components/SettingsShell";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useWorkflowList } from "@/lib/authoring";
 import { reflowParagraphs } from "@/lib/prose";
 import { titleFromSlug } from "@/lib/workflow-name";
-import type { WorkflowSummary } from "@/types/authoring";
+import {
+  UNUSED_AFTER_DAYS,
+  isUnused,
+  sortWorkflows,
+  starterGroups,
+  usageText,
+  type WorkflowSort,
+} from "@/lib/workflow-usage";
+import type { WorkflowStarter, WorkflowSummary } from "@/types/authoring";
 
 type View = "grid" | "list";
+
+const SORTS: Record<WorkflowSort, string> = {
+  name: "By name",
+  recent: "Latest run first",
+  stale: "Longest idle first",
+};
 
 /** Personal, per-browser layout choice for this page. */
 const VIEW_KEY = "harness.workflows.view";
@@ -36,6 +60,8 @@ function loadView(): View {
 export function WorkflowsList() {
   const workflows = useWorkflowList();
   const [view, setView] = useState<View>(loadView);
+  const [sort, setSort] = useState<WorkflowSort>("name");
+  const [unusedOnly, setUnusedOnly] = useState(false);
 
   useEffect(() => {
     try {
@@ -51,6 +77,12 @@ export function WorkflowsList() {
   // "Custom", not "Yours": the harness is a shared instance, so a project
   // workflow was as likely authored by a teammate as by whoever is looking.
   const all = workflows.data ?? [];
+  const now = Date.now();
+  // Absent on every row when the server has no run history: then there is
+  // nothing to sort or filter by, and the controls stay away.
+  const hasUsage = all.some((wf) => wf.usage);
+  const unused = all.filter((wf) => isUnused(wf, now));
+  const shown = sortWorkflows(unusedOnly ? unused : all, sort);
   // Three groups, not two. An installed workflow is written to
   // `.harness/workflows/` like any other, so it arrives as `project` and would
   // otherwise be indistinguishable from something written here — which loses
@@ -62,13 +94,13 @@ export function WorkflowsList() {
   // It still belongs under Custom: you wrote it, you can edit it, and the
   // update flows the other way. Only the `published` flag separates the two.
   const mine = (wf: WorkflowSummary) => wf.installed?.published === true;
-  const installed = all.filter(
+  const installed = shown.filter(
     (wf) => wf.source === "project" && wf.installed && !mine(wf),
   );
-  const custom = all.filter(
+  const custom = shown.filter(
     (wf) => wf.source === "project" && (!wf.installed || mine(wf)),
   );
-  const templates = all.filter((wf) => wf.source === "bundled");
+  const templates = shown.filter((wf) => wf.source === "bundled");
 
   return (
     <SettingsShell
@@ -98,6 +130,46 @@ export function WorkflowsList() {
           </p>
         </div>
 
+        {hasUsage && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              value={sort}
+              onValueChange={(v) => v != null && setSort(v as WorkflowSort)}
+            >
+              <SelectTrigger size="sm" aria-label="Order">
+                <SelectValue>{(v: WorkflowSort) => SORTS[v]}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {Object.entries(SORTS).map(([value, label]) => (
+                  <SelectItem key={value} value={value}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              size="sm"
+              variant={unusedOnly ? "secondary" : "outline"}
+              aria-pressed={unusedOnly}
+              disabled={unused.length === 0 && !unusedOnly}
+              onClick={() => setUnusedOnly((on) => !on)}
+            >
+              Unused
+              <span className="tabular-nums text-muted-foreground">
+                {unused.length}
+              </span>
+            </Button>
+            {unusedOnly && (
+              <p className="text-xs text-muted-foreground">
+                {unused.length === 0 ? "None. " : ""}
+                Unused: no run in {UNUSED_AFTER_DAYS} days, and no trigger,
+                schedule or Linear binding that is switched on starts it. A
+                deleted workflow can be restored from Recently deleted.
+              </p>
+            )}
+          </div>
+        )}
+
         {workflows.isLoading && (
           <p className="text-sm text-muted-foreground">Loading…</p>
         )}
@@ -117,10 +189,16 @@ export function WorkflowsList() {
           view={view}
         >
           {custom.map((wf) => (
-            <WorkflowCard key={wf.name} wf={wf} view={view} publishable />
+            <WorkflowCard
+              key={wf.name}
+              wf={wf}
+              view={view}
+              now={now}
+              publishable
+            />
           ))}
         </Section>
-        {custom.length === 0 && all.length > 0 && (
+        {custom.length === 0 && all.length > 0 && !unusedOnly && (
           <p className="-mt-4 text-xs text-muted-foreground">
             None yet. Saving a built-in one below creates an editable copy here,
             or install one from the library.
@@ -134,7 +212,7 @@ export function WorkflowsList() {
           view={view}
         >
           {installed.map((wf) => (
-            <WorkflowCard key={wf.name} wf={wf} view={view} />
+            <WorkflowCard key={wf.name} wf={wf} view={view} now={now} />
           ))}
         </Section>
 
@@ -145,7 +223,7 @@ export function WorkflowsList() {
           view={view}
         >
           {templates.map((wf) => (
-            <WorkflowCard key={wf.name} wf={wf} view={view} />
+            <WorkflowCard key={wf.name} wf={wf} view={view} now={now} />
           ))}
         </Section>
 
@@ -303,13 +381,69 @@ function Authors({ wf }: { wf: WorkflowSummary }) {
   );
 }
 
+const STARTER_ICON: Record<WorkflowStarter["kind"], typeof IconBolt> = {
+  trigger: IconBolt,
+  schedule: IconClock,
+  linear: IconBolt,
+  workflow: IconBinaryTree2,
+};
+
+/**
+ * When the workflow last ran and what is set up to start it: the two things
+ * that say whether anyone would miss it.
+ */
+function Usage({ wf, now }: { wf: WorkflowSummary; now: number }) {
+  if (!wf.usage) return null;
+  const last = wf.usage.last_run_at
+    ? `Last run ${new Date(wf.usage.last_run_at).toLocaleString()}` +
+      (wf.usage.last_status ? `, ${wf.usage.last_status}` : "") +
+      `. ${wf.usage.runs} in all.`
+    : undefined;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+      <span className="tabular-nums" title={last}>
+        {usageText(wf.usage, now)}
+      </span>
+      {isUnused(wf, now) && (
+        <Badge
+          variant="outline"
+          title={`No run in ${UNUSED_AFTER_DAYS} days, and nothing switched on starts it`}
+        >
+          unused
+        </Badge>
+      )}
+      {starterGroups(wf.starters ?? []).map((g) => {
+        const Icon = STARTER_ICON[g.kind];
+        return (
+          <Badge
+            key={g.kind}
+            variant="secondary"
+            className={g.enabled ? undefined : "opacity-60"}
+            title={
+              (g.kind === "workflow"
+                ? "Started from the report of:\n"
+                : "Started by:\n") + g.detail
+            }
+          >
+            <Icon />
+            {g.label}
+            {!g.enabled && " (off)"}
+          </Badge>
+        );
+      })}
+    </div>
+  );
+}
+
 function WorkflowCard({
   wf,
   view,
+  now,
   publishable = false,
 }: {
   wf: WorkflowSummary;
   view: View;
+  now: number;
   /** Offer Publish. Only for workflows written here — a built-in cannot be
    *  published, and an installed one is somebody else's to update. */
   publishable?: boolean;
@@ -366,11 +500,15 @@ function WorkflowCard({
                 overflow clipped the disagreement — a sliced part-line instead of
                 a clean ellipsis. Letting the clamp own the height means the box is
                 always a whole number of lines; the card's fixed height has room
-                for eight with slack, and `mt-auto` below pins the footer. */}
-              <p className="line-clamp-3 whitespace-pre-line text-xs leading-5 text-muted-foreground sm:line-clamp-8">
+                for six above a usage line that has wrapped onto a second row,
+                and `mt-auto` below pins the footer. */}
+              <p className="line-clamp-3 whitespace-pre-line text-xs leading-5 text-muted-foreground sm:line-clamp-6">
                 {description}
               </p>
-              <div className="mt-auto flex items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
+              <div className="mt-auto">
+                <Usage wf={wf} now={now} />
+              </div>
+              <div className="flex items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
                 <span>{steps}</span>
                 {wf.overrides_bundled && <OverrideBadge />}
                 {wf.improvements?.every ? (
@@ -396,6 +534,9 @@ function WorkflowCard({
                     {description}
                   </p>
                 )}
+                <div className="mt-1">
+                  <Usage wf={wf} now={now} />
+                </div>
               </div>
               {wf.overrides_bundled && <OverrideBadge />}
               {wf.improvements?.every ? (

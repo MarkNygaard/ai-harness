@@ -243,6 +243,74 @@ pub async fn delete_step(
     }
 }
 
+/// The window `usage.recent_runs` counts over.
+const USAGE_RECENT_DAYS: i64 = 30;
+
+/// Something set up to start a workflow without a person choosing it each time.
+#[derive(Debug, Clone, serde::Serialize)]
+struct Starter {
+    /// `trigger`, `schedule`, `linear` (a project's Linear binding) or
+    /// `workflow` (another workflow's report starts it from its Apply button).
+    kind: &'static str,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
+    /// False when it is switched off, and so starts nothing as it stands.
+    enabled: bool,
+}
+
+/// Every trigger, schedule and Linear binding, by the workflow it starts.
+/// Whatever can't be read is left out: the list is still worth showing.
+async fn starters(
+    runs: &super::runs_routes::RunsState,
+) -> std::collections::HashMap<String, Vec<Starter>> {
+    let mut by_workflow: std::collections::HashMap<String, Vec<Starter>> = Default::default();
+    let mut add = |workflow: String, starter: Starter| {
+        by_workflow.entry(workflow).or_default().push(starter);
+    };
+    if let Ok(store) = runs.trigger_store().await {
+        for t in store.list().await.unwrap_or_default() {
+            add(
+                t.workflow,
+                Starter {
+                    kind: "trigger",
+                    name: t.name,
+                    project: Some(t.project),
+                    enabled: t.enabled,
+                },
+            );
+        }
+    }
+    if let Ok(store) = runs.schedule_store().await {
+        for s in store.list().await.unwrap_or_default() {
+            add(
+                s.workflow,
+                Starter {
+                    kind: "schedule",
+                    name: s.name,
+                    project: Some(s.project),
+                    enabled: s.enabled,
+                },
+            );
+        }
+    }
+    if let Ok(store) = runs.linear_source_store().await {
+        for s in store.list_all().await.unwrap_or_default() {
+            add(
+                s.workflow,
+                Starter {
+                    kind: "linear",
+                    name: s.team_name,
+                    project: Some(s.project),
+                    // A binding that is not live only logs what it would do.
+                    enabled: s.enabled && s.live,
+                },
+            );
+        }
+    }
+    by_workflow
+}
+
 /// `GET /api/authoring/workflows`
 ///
 /// Each custom workflow carries its authorship where one is recorded. Joined in
@@ -281,6 +349,37 @@ pub async fn list_workflows(
             Err(_) => Default::default(),
         };
 
+    // How much each has run. `None` without a database: the page then shows
+    // nothing about usage instead of "never run" for everything.
+    let usage: Option<std::collections::HashMap<String, harness_persist::WorkflowUsage>> =
+        match runs.store().await {
+            Ok(store) => store
+                .workflow_usage(chrono::Utc::now() - chrono::Duration::days(USAGE_RECENT_DAYS))
+                .await
+                .ok()
+                .map(|rows| {
+                    rows.into_iter()
+                        .map(|u| (u.workflow_name.clone(), u))
+                        .collect()
+                }),
+            Err(_) => None,
+        };
+    let mut starters = starters(&runs).await;
+    for w in &workflows {
+        let apply = w.ui.as_ref().and_then(|ui| ui.report.as_ref());
+        if let Some(apply) = apply.and_then(|r| r.apply.as_ref()) {
+            starters
+                .entry(apply.workflow.clone())
+                .or_default()
+                .push(Starter {
+                    kind: "workflow",
+                    name: w.name.clone(),
+                    project: None,
+                    enabled: true,
+                });
+        }
+    }
+
     let rows: Vec<serde_json::Value> = workflows
         .into_iter()
         .map(|w| {
@@ -291,6 +390,20 @@ pub async fn list_workflows(
                     obj.insert(
                         "authorship".into(),
                         serde_json::to_value(a).unwrap_or(serde_json::Value::Null),
+                    );
+                }
+                if let Some(usage) = &usage {
+                    let mut u = match usage.get(&w.name) {
+                        Some(u) => serde_json::to_value(u).unwrap_or(serde_json::Value::Null),
+                        None => serde_json::json!({ "runs": 0, "recent_runs": 0 }),
+                    };
+                    u["recent_days"] = USAGE_RECENT_DAYS.into();
+                    obj.insert("usage".into(), u);
+                }
+                if let Some(s) = starters.get(&w.name) {
+                    obj.insert(
+                        "starters".into(),
+                        serde_json::to_value(s).unwrap_or(serde_json::Value::Null),
                     );
                 }
                 if let Some(i) = installed.get(&w.name) {

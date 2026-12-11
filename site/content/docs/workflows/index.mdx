@@ -21,6 +21,24 @@ into a project under the same name, change it, and the project's version runs
 from then on. Nothing to register, and nothing to un-register when you delete it
 again.
 
+## Finding the ones nobody uses
+
+**Settings → Workflows** shows, for each workflow, when it last ran, how many
+runs it had in the last 30 days, and what is set up to start it: triggers,
+schedules, a project's Linear binding, or another workflow's report.
+
+The **Unused** filter keeps the custom and installed workflows that have not
+run in 60 days and that nothing switched on starts. You can also order the page
+by longest idle first. Two things to know before deleting from that list:
+
+- Runs are counted by name. A renamed workflow starts from nothing, and one
+  recreated under an old name inherits the old runs.
+- A workflow started only by hand, from the chat or through MCP has nothing
+  connected to it. Its last run is the only sign that it is in use.
+
+A deleted workflow stays under **Recently deleted** for 14 days and can be
+restored from there.
+
 ## In this section
 
 <Cards>
