@@ -653,6 +653,16 @@ pub fn is_valid_scorer_name(name: &str) -> bool {
         && name.len() <= 64
 }
 
+/// Whether `name` can name a step group: some text on one line, at most 48
+/// characters, with no space at either end. It is a label people read, so
+/// anything else goes.
+pub fn is_valid_group_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && name.chars().count() <= 48
+        && !name.chars().any(char::is_control)
+}
+
 /// A single node in the workflow DAG.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Node {
@@ -686,6 +696,13 @@ pub struct Node {
     /// registry at render time. `None` → the node falls back to status colour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// Optional group this step is drawn in: the editor and the run graph put
+    /// one box around the steps that share a name, and can fold it into a
+    /// single step. Purely visual, and local to the workflow, unlike
+    /// `category`. Contracting every group must leave the graph acyclic (see
+    /// [`crate::graph::check_groups`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     /// Optional artifact this node produces — a path relative to the run's
     /// artifacts dir (e.g. `exploration.md`). Surfaced in the step popup.
     #[serde(default, skip_serializing_if = "Option::is_none")]

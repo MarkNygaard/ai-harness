@@ -50,11 +50,14 @@ export function PropertiesDrawer({
   catalog,
   workflowProvider,
   workflowModel,
+  groups = [],
   onChange,
   onClose,
 }: {
   node: EditorNode;
   catalog: Catalog | undefined;
+  /** The groups the workflow already has, offered when naming this step's. */
+  groups?: string[];
   /**
    * What the workflow itself sets, for a node that does not override it.
    *
@@ -491,6 +494,29 @@ export function PropertiesDrawer({
             </SelectItem>
           ))}
         </SelectField>
+        <Field label="Group">
+          <Input
+            type="text"
+            placeholder="e.g. Review loop"
+            maxLength={48}
+            list="step-groups"
+            title="Steps with the same group share a box on the canvas and on a run, and the box folds into one step."
+            value={node.group ?? ""}
+            // A name is kept as typed while typing; the ends are trimmed on
+            // the way out, where a stray space would make it a second group.
+            onChange={(e) => set({ group: e.target.value || undefined })}
+            onBlur={(e) => {
+              const name = e.target.value.trim();
+              if (name !== (node.group ?? ""))
+                set({ group: name || undefined });
+            }}
+          />
+          <datalist id="step-groups">
+            {groups.map((name) => (
+              <option key={name} value={name} />
+            ))}
+          </datalist>
+        </Field>
         <Field label="Artifact">
           <Input
             type="text"

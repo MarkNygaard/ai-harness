@@ -56,6 +56,21 @@ pub enum DagError {
     #[error("node `{node}` has effort `{value}`; expected one of: low, medium, high, xhigh, max")]
     InvalidEffort { node: String, value: String },
 
+    /// A node's `group` can't be shown as a label.
+    #[error(
+        "node `{node}` has group `{name}`; a group name is 1 to 48 characters on one \
+         line, with no space at either end"
+    )]
+    InvalidGroupName { node: String, name: String },
+
+    /// A group can't fold into one step: something outside it sits between
+    /// its steps, so the folded graph would loop.
+    #[error(
+        "group `{group}` cannot fold into one step: {between} comes after some of its \
+         steps and before others. Add it to the group, or split the group"
+    )]
+    GroupNotFoldable { group: String, between: String },
+
     /// A node's `scorer:` can't be recorded as written.
     #[error("node `{node}`: scorer {reason}")]
     InvalidScorer { node: String, reason: String },

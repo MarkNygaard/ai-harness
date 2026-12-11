@@ -968,8 +968,9 @@ pub fn set_node(project_root: &Path, name: &str, node: serde_json::Value) -> Res
 
 /// Check a node saved as a reusable step, and return it ready to store.
 ///
-/// Its wiring is dropped (`depends_on`, `when`): those name nodes of the
-/// workflow it came from, and are set again wherever it is inserted. The rest
+/// Its wiring is dropped (`depends_on`, `when`, `group`): those name nodes and
+/// a group of the workflow it came from, and are set again wherever it is
+/// inserted. The rest
 /// must be a valid node — exactly one body, a script's runtime, known `mcp:`
 /// servers. A `$other.output` reference in its body is allowed: it is how a
 /// step reads its input, and is resolved once the step is wired up.
@@ -980,6 +981,8 @@ pub fn validate_step(node: serde_json::Value) -> Result<serde_json::Value, Strin
         .ok_or_else(|| "a step must be a node object".to_string())?;
     obj.remove("depends_on");
     obj.remove("when");
+    // A group is the workflow's too: its name means nothing elsewhere.
+    obj.remove("group");
     let id_ok = obj
         .get("id")
         .and_then(|v| v.as_str())

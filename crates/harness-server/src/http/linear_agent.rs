@@ -2515,6 +2515,7 @@ mod tests {
             id: id.into(),
             depends_on: vec![],
             category: None,
+            group: None,
             artifact: None,
             linear_comment: false,
             routes: vec![],

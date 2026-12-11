@@ -85,7 +85,8 @@ export function emptyNode(kind: NodeKindId, id: string): EditorNode {
 /** Clone a prebuilt step's node spec with a fresh id and no inbound deps or
  *  conditional wiring (canvas edges and the user define those). Mirrors `emptyNode`. */
 export function prebuiltNode(step: PrebuiltStep, id: string): EditorNode {
-  const { when: _when, ...rest } = step.node;
+  // Its group belonged to the workflow it was saved from, like its wiring.
+  const { when: _when, group: _group, ...rest } = step.node;
   return { ...rest, id, depends_on: [] };
 }
 
@@ -228,6 +229,7 @@ export function nodeToDoc(n: EditorNode): Record<string, unknown> {
     effort: n.effort,
     context: n.context,
     category: n.category,
+    group: n.group,
     artifact: n.artifact,
     trigger_rule: n.trigger_rule,
     timeout: n.timeout,
@@ -326,6 +328,7 @@ export function fromYaml(text: string): EditorWorkflow {
     trigger_rule: n.trigger_rule as EditorNode["trigger_rule"],
     timeout: typeof n.timeout === "number" ? n.timeout : undefined,
     category: n.category as string | undefined,
+    group: typeof n.group === "string" && n.group ? n.group : undefined,
     artifact: n.artifact as string | undefined,
     output_format: n.output_format,
     retries: typeof n.retries === "number" ? n.retries : undefined,

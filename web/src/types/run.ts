@@ -32,6 +32,8 @@ export interface NodeMeta {
   depends_on: string[];
   /** Optional category id for overview grouping/colouring. */
   category?: string | null;
+  /** The group the step is drawn in; absent for an ungrouped step. */
+  group?: string | null;
   /** Declared artifact path (relative to the run's artifacts dir). */
   artifact?: string | null;
   /** A route node's exit names, in order; absent for other nodes. */
@@ -313,6 +315,8 @@ export interface NodeView {
   ended_at: string | null;
   /** Category id (from the DAG topology), for overview grouping/colouring. */
   category: string | null;
+  /** The group the step is drawn in (from the DAG topology), if any. */
+  group: string | null;
   artifact: string | null;
   artifact_content: string | null;
   /** Latest activity shown while the node is running (cleared when the node

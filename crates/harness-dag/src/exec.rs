@@ -300,6 +300,11 @@ pub struct NodeMeta {
     /// back-compat with graphs persisted before categories existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// The group the step is drawn in, so the run graph can box and fold the
+    /// same steps the editor does. Kept with the run, so a later edit to the
+    /// workflow doesn't regroup a run that already started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     /// Optional artifact path this node produces (relative to the run's
     /// artifacts dir), for the step popup. Back-compat defaulted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -413,6 +418,7 @@ pub async fn run_workflow_streaming<R: NodeRunner>(
             id: n.id.clone(),
             depends_on: n.depends_on.clone(),
             category: n.category.clone(),
+            group: n.group.clone(),
             artifact: n.artifact.clone(),
             linear_comment: n.linear_comment,
             routes: match &n.kind {

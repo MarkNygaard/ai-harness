@@ -23,6 +23,7 @@ function node(
     started_at: null,
     ended_at: null,
     category: null,
+    group: null,
     artifact: null,
     artifact_content: null,
     activity: null,
