@@ -233,7 +233,9 @@ tests are the source of truth.*
   on reads as well as writes, a seccomp filter allowing only Unix and netlink
   sockets and refusing io_uring, an allowlisted environment, rlimits and a timeout. It **fails
   closed** (exit 125) where the kernel can't enforce that; keep it that way, an
-  audit reads a refusal as "unverified". Everything it does in the child is
+  audit reads a refusal as "unverified". `--network` leaves the network on
+  and everything else enforced; it is for installing dependencies only, never
+  for running the code under check. Everything it does in the child is
   prepared before `fork`, so the `pre_exec` closure only makes system calls.
 - **Multi-repo prompts** — in a multi-repo run the workspace root is not a git
   repo, so `LocalRunner::run_prompt` prepends a workspace-layout block to every
