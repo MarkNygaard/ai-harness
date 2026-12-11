@@ -877,6 +877,7 @@ fn linear_text_is_substitutable_so_a_comment_can_carry_vars() {
         effort: None,
         context: ContextMode::Fresh,
         category: None,
+        group: None,
         artifact: None,
         timeout: None,
         retries: 0,
@@ -1066,4 +1067,128 @@ nodes:
     assert!(e.contains("needs `issues:`"), "{e}");
     let e = bad("name: t\nnodes:\n  - id: s\n    bash: x\n    sentry:\n      issues: ''\n");
     assert!(e.contains("conflicting bodies"), "{e}");
+}
+
+#[test]
+fn a_group_is_kept_on_the_node_and_in_the_run_graph() {
+    let wf = parse_workflow(
+        r#"
+name: m
+nodes:
+  - id: plan
+    prompt: "x"
+  - id: lint
+    bash: "true"
+    depends_on: [plan]
+    group: Checks
+  - id: test
+    bash: "true"
+    depends_on: [plan]
+    group: Checks
+  - id: ship
+    prompt: "y"
+    depends_on: [lint, test]
+"#,
+    )
+    .unwrap();
+    // Two parallel steps are a group: nothing sits between them.
+    assert_eq!(wf.nodes[1].group.as_deref(), Some("Checks"));
+    assert_eq!(wf.nodes[2].group.as_deref(), Some("Checks"));
+    assert_eq!(wf.nodes[0].group, None);
+}
+
+#[test]
+fn a_group_with_an_outside_step_between_its_steps_is_refused() {
+    let err = parse_workflow(
+        r#"
+name: m
+nodes:
+  - id: a
+    prompt: "x"
+    group: review
+  - id: x
+    prompt: "x"
+    depends_on: [a]
+  - id: b
+    prompt: "x"
+    depends_on: [x]
+    group: review
+"#,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, DagError::GroupNotFoldable { group, between }
+            if group == "review" && between == "step `x`"),
+        "{err}"
+    );
+}
+
+#[test]
+fn two_groups_that_interleave_are_refused() {
+    // Each group alone has nothing in between; folded together they would
+    // point at each other.
+    let err = parse_workflow(
+        r#"
+name: m
+nodes:
+  - id: a
+    prompt: "x"
+    group: one
+  - id: d
+    prompt: "x"
+    depends_on: [a, c]
+    group: one
+  - id: c
+    prompt: "x"
+    group: two
+  - id: b
+    prompt: "x"
+    depends_on: [a, c]
+    group: two
+"#,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, DagError::GroupNotFoldable { group, between }
+            if group == "one" && between == "group `two`"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_cycle_is_not_blamed_on_a_group() {
+    let wf = parse_workflow(
+        r#"
+name: m
+nodes:
+  - id: a
+    prompt: "x"
+    depends_on: [b]
+    group: g
+  - id: b
+    prompt: "x"
+    depends_on: [a]
+"#,
+    )
+    .unwrap();
+    assert!(matches!(topological_layers(&wf), Err(DagError::Cycle(_))));
+}
+
+#[test]
+fn a_group_name_is_a_short_label() {
+    let with = |name: &str| {
+        parse_workflow(&format!(
+            "name: m\nnodes:\n  - id: a\n    prompt: x\n    group: \"{name}\"\n"
+        ))
+    };
+    assert!(with("Review loop").is_ok());
+    assert!(matches!(with(""), Err(DagError::InvalidGroupName { .. })));
+    assert!(matches!(
+        with(" padded"),
+        Err(DagError::InvalidGroupName { .. })
+    ));
+    assert!(matches!(
+        with(&"x".repeat(49)),
+        Err(DagError::InvalidGroupName { .. })
+    ));
 }

@@ -245,6 +245,7 @@ Every node has an `id` and exactly **one body** (`prompt` / `bash` / `command` /
 | `output_format` | JSON schema the AI body's output should match (see [output_format](#output_format)). |
 | `mcp` | External tools for this step's agent: servers by name (`[sentry]`), or narrowed to some tools (`[{server: m365, tools: [outlook_email_search]}]`). See [External tools](#external-tools-mcp). |
 | `browser` | `false` takes the headless browser away from this step: no browser tool, and no instructions about screenshots. Every Claude and Pi step has one by default. Turn it off on a step that must not start the app, such as one that checks a PR title or reviews structure. Given a browser, an agent tends to use it, and every extra session costs a dev server. |
+| `group` | A name shared by steps that belong together (`Review loop`). The editor and the run graph draw them in one box that folds into a single step. See [Groups](#groups). |
 | `linear_comment` | `true` on one node: when a Linear issue started the run, this node's output is posted to the issue when the run completes (see [Reporting back to Linear](#reporting-back-to-linear)). |
 | `scorer` | `{ name, pass_at?, description? }`: this node grades the run (see [Scorers](#scorers)). |
 
@@ -391,6 +392,50 @@ For many queries in one step, or logic around them, use a `script` with
 records an approval node as *skipped* with a "not yet supported" note (no input
 channel yet). Don't rely on it to actually pause a run.
 
+
+## Groups
+
+A workflow with dozens of steps is hard to read as one flat graph. Give the
+steps that belong together the same `group`, and the editor and the run graph
+draw them in one box that folds into a single step:
+
+```yaml
+- id: lint
+  depends_on: [implement]
+  bash: "bun run lint"
+  group: Checks
+- id: test
+  depends_on: [implement]
+  bash: "bun test"
+  group: Checks
+- id: open-pr
+  depends_on: [lint, test]
+  command: finalize-pr
+```
+
+- **It changes nothing about how the workflow runs.** A group is a label for
+  the canvas. Order, `when:` and `trigger_rule` work as they do without it.
+- **Folded, a group is one step** that carries the edges of its steps. On a
+  run it shows a combined status, how many steps have finished, which is
+  running, and the time and cost so far. Hovering lists the steps, and each one
+  opens from there. Clicking it unfolds the group.
+- **A run opens with its groups folded,** apart from the one where a step is
+  running or has failed. A run keeps the groups the workflow had when it
+  started.
+- **A group must be able to fold.** Nothing outside a group may come after
+  some of its steps and before others: with `a -> x -> b`, `a` and `b` can't
+  be a group without `x`. Two groups can't interleave either. Parallel steps
+  with nothing between them, like `lint` and `test` above, are fine. A workflow
+  that breaks this is refused when it is saved, and the message names the step
+  in between.
+- **A name** is 1 to 48 characters on one line. It is local to the workflow,
+  and separate from `category`: a category says what kind of work a step is,
+  for the run overview's time breakdown, and is the same list everywhere; a
+  group is whatever part of this workflow you want to see as one.
+
+In the editor, set a step's group in its properties, or shift-drag to select
+several steps and pick **Group selected steps** from the `…` menu. A group's
+box has controls to fold, rename and ungroup it.
 
 ## Caching inside a workflow
 

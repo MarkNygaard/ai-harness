@@ -2,6 +2,7 @@ import Dagre from "@dagrejs/dagre";
 import { type Edge, type Node, MarkerType, Position } from "@xyflow/react";
 import type { EditorNode, EditorWorkflow } from "@/types/authoring";
 import { nodeKind } from "@/lib/workflow-yaml";
+import { boxAround, boxId, foldedId, membersByGroup } from "@/lib/step-groups";
 
 export const NODE_WIDTH = 200;
 export const NODE_HEIGHT = 56;
@@ -10,12 +11,42 @@ export interface EditorNodeData extends Record<string, unknown> {
   node: EditorNode;
 }
 
-/** Lay out editor nodes top-to-bottom with Dagre (used on load / "tidy"). */
+/** A group on the canvas: its folded single step, or the box round its steps. */
+export interface EditorGroupData extends Record<string, unknown> {
+  name: string;
+  /** The ids of the steps in it. */
+  steps: string[];
+}
+
+/** Anything on the canvas: a step, or a group's folded step or box. */
+export type CanvasNode = Node<EditorNodeData> | Node<EditorGroupData>;
+
+export interface XY {
+  x: number;
+  y: number;
+}
+
+/** Each group's steps on the canvas, groups in the order they first appear. */
+export function groupsOf(
+  nodes: Node<EditorNodeData>[],
+): Map<string, Node<EditorNodeData>[]> {
+  return membersByGroup(nodes, (n) => n.data.node.group);
+}
+
+/**
+ * Lay out the canvas top-to-bottom with Dagre (on load, "tidy", and when a
+ * group folds or unfolds). A group named in `folded` takes the room of one
+ * step, and `folded` in the result says where; its steps keep the positions
+ * they had. The steps of any other group are kept together, clear of the rest.
+ */
 export function layout(
   nodes: Node<EditorNodeData>[],
   edges: Edge[],
-): Node<EditorNodeData>[] {
-  const g = new Dagre.graphlib.Graph().setDefaultEdgeLabel(() => ({}));
+  folded: ReadonlySet<string> = new Set(),
+): { nodes: Node<EditorNodeData>[]; folded: Record<string, XY> } {
+  const g = new Dagre.graphlib.Graph({ compound: true }).setDefaultEdgeLabel(
+    () => ({}),
+  );
   g.setGraph({
     rankdir: "TB",
     nodesep: 24,
@@ -23,23 +54,159 @@ export function layout(
     marginx: 24,
     marginy: 24,
   });
-  for (const n of nodes)
-    g.setNode(n.id, { width: NODE_WIDTH, height: NODE_HEIGHT });
+  const groupOf = new Map(nodes.map((n) => [n.id, n.data.node.group]));
+  const isFolded = (id: string) => {
+    const group = groupOf.get(id);
+    return !!group && folded.has(group);
+  };
+  const owner = (id: string) =>
+    isFolded(id) ? foldedId(groupOf.get(id)!) : id;
+  const size = { width: NODE_WIDTH, height: NODE_HEIGHT };
+  for (const [name, members] of groupsOf(nodes)) {
+    if (folded.has(name)) {
+      g.setNode(foldedId(name), { ...size });
+    } else {
+      g.setNode(boxId(name), {});
+      for (const n of members) g.setParent(n.id, boxId(name));
+    }
+  }
+  for (const n of nodes) if (!isFolded(n.id)) g.setNode(n.id, { ...size });
   for (const e of edges) {
-    if (g.hasNode(e.source) && g.hasNode(e.target))
-      g.setEdge(e.source, e.target);
+    if (!groupOf.has(e.source) || !groupOf.has(e.target)) continue;
+    const source = owner(e.source);
+    const target = owner(e.target);
+    if (source !== target) g.setEdge(source, target);
   }
   Dagre.layout(g);
-  return nodes.map((n) => {
-    const p = g.node(n.id);
+  const at = (id: string): XY => {
+    const p = g.node(id);
     return {
-      ...n,
-      position: {
-        x: (p?.x ?? 0) - NODE_WIDTH / 2,
-        y: (p?.y ?? 0) - NODE_HEIGHT / 2,
-      },
+      x: (p?.x ?? 0) - NODE_WIDTH / 2,
+      y: (p?.y ?? 0) - NODE_HEIGHT / 2,
     };
-  });
+  };
+  return {
+    nodes: nodes.map((n) =>
+      isFolded(n.id) ? n : { ...n, position: at(n.id) },
+    ),
+    folded: Object.fromEntries(
+      [...folded]
+        .filter((name) => g.hasNode(foldedId(name)))
+        .map((name) => [name, at(foldedId(name))]),
+    ),
+  };
+}
+
+/** Marks an edge drawn for a folded group; it stands for real edges, and is
+ *  not one itself. */
+const FOLD_EDGE = "fold:";
+
+/** Whether an edge on the canvas is only the picture of a folded group's. */
+export function isFoldEdge(id: string): boolean {
+  return id.startsWith(FOLD_EDGE);
+}
+
+/**
+ * What the canvas shows for the workflow's steps and edges, given which groups
+ * are folded. The steps and edges themselves are passed through, so editing
+ * them works as ever; a folded group's are hidden behind one step that
+ * carries their edges, and an unfolded group gets a box sized to wherever its
+ * steps are now. Pure.
+ */
+export function display(
+  nodes: Node<EditorNodeData>[],
+  edges: Edge[],
+  folded: ReadonlySet<string>,
+  foldedAt: Record<string, XY>,
+): { nodes: CanvasNode[]; edges: Edge[] } {
+  const groups = groupsOf(nodes);
+  if (groups.size === 0) return { nodes, edges };
+  const groupOf = new Map(nodes.map((n) => [n.id, n.data.node.group]));
+  const isFolded = (id: string) => {
+    const group = groupOf.get(id);
+    return !!group && folded.has(group);
+  };
+  const owner = (id: string) =>
+    isFolded(id) ? foldedId(groupOf.get(id)!) : id;
+
+  const boxes: Node<EditorGroupData>[] = [];
+  const stands: Node<EditorGroupData>[] = [];
+  for (const [name, members] of groups) {
+    const data: EditorGroupData = { name, steps: members.map((n) => n.id) };
+    if (folded.has(name)) {
+      stands.push({
+        id: foldedId(name),
+        // Not "group": that is one of React Flow's own types, with its own
+        // styles.
+        type: "foldedGroup",
+        // Never laid out (the group was just made): where its first step is.
+        position: foldedAt[name] ?? members[0].position,
+        data,
+        width: NODE_WIDTH,
+        height: NODE_HEIGHT,
+        sourcePosition: Position.Bottom,
+        targetPosition: Position.Top,
+        deletable: false,
+        connectable: false,
+      });
+      continue;
+    }
+    const box = boxAround(
+      members.map((n) => ({
+        ...n.position,
+        width: n.measured?.width ?? NODE_WIDTH,
+        height: n.measured?.height ?? NODE_HEIGHT,
+      })),
+    );
+    boxes.push({
+      id: boxId(name),
+      type: "groupBox",
+      position: { x: box.x, y: box.y },
+      data,
+      width: box.width,
+      height: box.height,
+      draggable: false,
+      selectable: false,
+      deletable: false,
+      zIndex: -1,
+      // Only its header takes clicks; the rest is the canvas.
+      style: { pointerEvents: "none" },
+    });
+  }
+
+  const shown: Edge[] = [];
+  const merged = new Map<string, Edge>();
+  for (const e of edges) {
+    const source = owner(e.source);
+    const target = owner(e.target);
+    if (source === e.source && target === e.target) {
+      shown.push(e);
+      continue;
+    }
+    shown.push({ ...e, hidden: true });
+    if (source === target) continue; // inside the folded group
+    // A folded group has one way out, whatever exit the edge left by.
+    const handle = source === e.source ? e.sourceHandle : undefined;
+    const id = FOLD_EDGE + edgeId(source, target, handle);
+    if (!merged.has(id))
+      merged.set(id, {
+        ...edgeOf(source, target, handle ?? undefined),
+        id,
+        selectable: false,
+        deletable: false,
+        focusable: false,
+      });
+  }
+
+  return {
+    // Boxes first: they sit behind the steps they hold.
+    nodes: [
+      ...boxes,
+      ...nodes.map((n) => (isFolded(n.id) ? { ...n, hidden: true } : n)),
+      ...stands,
+    ],
+    edges: [...shown, ...merged.values()],
+  };
 }
 
 /**
@@ -154,7 +321,7 @@ export function toGraph(wf: EditorWorkflow): {
       else edges.push(edgeOf(dep, n.id));
     }
   }
-  return { nodes: layout(nodes, edges), edges };
+  return { nodes: layout(nodes, edges).nodes, edges };
 }
 
 /** Rebuild a workflow from the canvas: edges become each node's `depends_on`. */

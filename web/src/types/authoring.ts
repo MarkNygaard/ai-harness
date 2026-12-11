@@ -363,6 +363,8 @@ export interface EditorNode {
   timeout?: number;
   /** Category id for overview grouping/colouring (from the categories registry). */
   category?: string;
+  /** The group the step is drawn in: a box on the canvas that folds to one step. */
+  group?: string;
   /** Artifact file this node produces (relative to the artifacts dir). */
   artifact?: string;
   /** Conditional-execution expression evaluated after trigger_rule. */

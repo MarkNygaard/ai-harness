@@ -394,6 +394,7 @@ function seedNode(meta: NodeMeta): NodeView {
     started_at: null,
     ended_at: null,
     category: meta.category ?? null,
+    group: meta.group ?? null,
     artifact: meta.artifact ?? null,
     artifact_content: null,
     activity: null,
@@ -594,6 +595,7 @@ export function nodesFromDetail(detail: RunDetail): NodeView[] {
         routes: g.routes ?? [],
         when: g.when ?? null,
         category: g.category ?? null,
+        group: g.group ?? null,
         artifact: g.artifact ?? null,
       }))
     : detail.nodes.map((n) => ({
@@ -602,10 +604,11 @@ export function nodesFromDetail(detail: RunDetail): NodeView[] {
         routes: [] as string[],
         when: null,
         category: null,
+        group: null,
         artifact: null,
       }));
   return skeleton.map(
-    ({ id, depends_on, routes, when, category, artifact }) => {
+    ({ id, depends_on, routes, when, category, group, artifact }) => {
       const n = byId.get(id);
       return {
         id,
@@ -627,6 +630,7 @@ export function nodesFromDetail(detail: RunDetail): NodeView[] {
         started_at: n?.started_at ?? null,
         ended_at: n?.ended_at ?? null,
         category,
+        group,
         artifact: artifact ?? null,
         artifact_content: n?.artifact_content ?? null,
         // Live-only; persisted detail never carries activity.
@@ -780,6 +784,7 @@ function useRunViewMemo(
       const depends_on = p?.depends_on ?? chosen.depends_on;
       const routes = p?.routes ?? chosen.routes;
       const when = p ? p.when : chosen.when;
+      const group = p ? p.group : chosen.group;
       // `activity`/`activityLog`/`liveProgress` are live-only (the persisted row
       // never carries them). Always take the live node's so a running node shows
       // its progress even when the persisted row — also "running" — wins the
@@ -792,6 +797,7 @@ function useRunViewMemo(
       return depends_on === chosen.depends_on &&
         routes === chosen.routes &&
         when === chosen.when &&
+        group === chosen.group &&
         activity === chosen.activity &&
         activityLog === chosen.activityLog &&
         liveProgress === chosen.liveProgress
@@ -801,6 +807,7 @@ function useRunViewMemo(
             depends_on,
             routes,
             when,
+            group,
             activity,
             activityLog,
             liveProgress,

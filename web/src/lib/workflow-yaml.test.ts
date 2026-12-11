@@ -556,3 +556,34 @@ nodes:
     expect(toYaml({ ...wf, inputs: {} })).not.toContain("inputs:");
   });
 });
+
+describe("group", () => {
+  it("round-trips a step's group and writes nothing for a step without one", () => {
+    const wf = fromYaml(
+      [
+        "name: d",
+        "nodes:",
+        "  - id: a",
+        "    bash: x",
+        "    group: Review loop",
+        "  - id: b",
+        "    bash: y",
+        "",
+      ].join("\n"),
+    );
+    expect(wf.nodes.map((n) => n.group)).toEqual(["Review loop", undefined]);
+    const again = fromYaml(toYaml(wf));
+    expect(again.nodes.map((n) => n.group)).toEqual(["Review loop", undefined]);
+    expect(nodeToDoc(wf.nodes[1])).not.toHaveProperty("group");
+  });
+
+  it("is not carried by a step inserted from the palette", () => {
+    const step: PrebuiltStep = {
+      id: "validate",
+      label: "Validate",
+      description: "x",
+      node: { id: "validate", command: "validate", group: "Checks" },
+    };
+    expect(prebuiltNode(step, "validate-2").group).toBeUndefined();
+  });
+});

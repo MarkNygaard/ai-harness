@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { Position, type Edge, type Node } from "@xyflow/react";
 import {
+  display,
   exitsOfWhen,
   fromGraph,
+  groupsOf,
   whenOfExits,
   toGraph,
   layout,
@@ -262,7 +264,7 @@ describe("layout", () => {
       },
     ];
     const edges: Edge[] = [{ id: "a->b", source: "a", target: "b" }];
-    const laidOut = layout(raw, edges);
+    const laidOut = layout(raw, edges).nodes;
     const a = laidOut.find((n) => n.id === "a")!;
     const b = laidOut.find((n) => n.id === "b")!;
     expect(a.position.y).toBeLessThan(b.position.y);
@@ -279,8 +281,114 @@ describe("layout", () => {
         targetPosition: Position.Top,
       },
     ];
-    const laidOut = layout(raw, []);
+    const laidOut = layout(raw, []).nodes;
     expect(laidOut[0].sourcePosition).toBe(Position.Bottom);
     expect(laidOut[0].targetPosition).toBe(Position.Top);
+  });
+});
+
+/** a -> (b -> c) -> d, with b and c in a group, laid out. */
+function groupedGraph() {
+  return toGraph({
+    name: "d",
+    nodes: [
+      { id: "a", bash: "x" },
+      { id: "b", depends_on: ["a"], bash: "x", group: "Build" },
+      { id: "c", depends_on: ["b"], bash: "x", group: "Build" },
+      { id: "d", depends_on: ["c", "a"], bash: "x" },
+    ],
+  });
+}
+
+describe("groups on the canvas", () => {
+  it("round-trips a step's group through the canvas", () => {
+    const { nodes, edges } = groupedGraph();
+    expect([...groupsOf(nodes).keys()]).toEqual(["Build"]);
+    const wf = fromGraph(nodes, edges, { name: "d" });
+    expect(wf.nodes.map((n) => n.group)).toEqual([
+      undefined,
+      "Build",
+      "Build",
+      undefined,
+    ]);
+  });
+
+  it("shows the steps untouched when nothing is grouped", () => {
+    const g = toGraph({ name: "d", nodes: [{ id: "a", bash: "x" }] });
+    const shown = display(g.nodes, g.edges, new Set(), {});
+    expect(shown.nodes).toBe(g.nodes);
+    expect(shown.edges).toBe(g.edges);
+  });
+
+  it("boxes an unfolded group round wherever its steps are", () => {
+    const { nodes, edges } = groupedGraph();
+    const shown = display(nodes, edges, new Set(), {});
+    const box = shown.nodes[0];
+    expect([box.id, box.type]).toEqual(["group-box:Build", "groupBox"]);
+    for (const id of ["b", "c"]) {
+      const n = nodes.find((m) => m.id === id)!;
+      expect(n.position.x).toBeGreaterThan(box.position.x);
+      expect(n.position.y).toBeGreaterThan(box.position.y);
+      expect(n.position.x + 200).toBeLessThan(box.position.x + box.width!);
+      expect(n.position.y + 56).toBeLessThan(box.position.y + box.height!);
+    }
+    // Every step and edge is still there, and still itself.
+    expect(shown.nodes.slice(1)).toEqual(nodes);
+    expect(shown.edges).toEqual(edges);
+  });
+
+  it("folds a group into one step that carries its edges", () => {
+    const { nodes, edges } = groupedGraph();
+    const laid = layout(nodes, edges, new Set(["Build"]));
+    const shown = display(laid.nodes, edges, new Set(["Build"]), laid.folded);
+    const visible = shown.nodes.filter((n) => !n.hidden).map((n) => n.id);
+    expect(visible.sort()).toEqual(["a", "d", "group:Build"]);
+    expect(
+      shown.edges
+        .filter((e) => !e.hidden)
+        .map((e) => e.id)
+        .sort(),
+    ).toEqual(["a->d", "fold:a->group:Build", "fold:group:Build->d"]);
+    // The real steps and edges stay on the canvas, hidden, so a save still
+    // writes them.
+    const wf = fromGraph(
+      shown.nodes.filter((n) => n.type === "editor") as typeof nodes,
+      shown.edges.filter((e) => !e.id.startsWith("fold:")),
+      { name: "d" },
+    );
+    expect(wf.nodes.find((n) => n.id === "c")?.depends_on).toEqual(["b"]);
+    // The folded step sits between what comes before and after it.
+    const y = (id: string) => laid.nodes.find((n) => n.id === id)!.position.y;
+    expect(laid.folded.Build.y).toBeGreaterThan(y("a"));
+    expect(laid.folded.Build.y).toBeLessThan(y("d"));
+  });
+
+  it("leaves a route by its exit into a folded group, and a folded route by one", () => {
+    const g = toGraph({
+      name: "d",
+      nodes: [
+        {
+          id: "kind",
+          route: { routes: [{ name: "task" }, { name: "epic" }] },
+        },
+        {
+          id: "build",
+          depends_on: ["kind"],
+          when: "$kind.output.route == 'task'",
+          bash: "x",
+          group: "Build",
+        },
+      ],
+    });
+    const into = display(g.nodes, g.edges, new Set(["Build"]), {});
+    expect(into.edges.find((e) => !e.hidden)?.sourceHandle).toBe("task");
+
+    const routeIn = g.nodes.map((n) =>
+      n.id === "kind"
+        ? { ...n, data: { node: { ...n.data.node, group: "Intake" } } }
+        : n,
+    );
+    const out = display(routeIn, g.edges, new Set(["Intake"]), {});
+    expect(out.edges.find((e) => !e.hidden)?.sourceHandle).toBeUndefined();
   });
 });

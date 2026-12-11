@@ -21,6 +21,7 @@ import {
   type Edge,
   type EdgeChange,
   type Node,
+  type NodeChange,
   type NodeTypes,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
@@ -36,8 +37,11 @@ import {
   RotateCcw,
   Save,
   FileText,
+  FoldVertical,
+  Group,
   Lightbulb,
   Settings2,
+  UnfoldVertical,
   Trash2,
   TriangleAlert,
 } from "lucide-react";
@@ -69,6 +73,10 @@ import type {
   WorkflowUi,
 } from "@/types/authoring";
 import { EditorNode as EditorNodeView } from "@/components/editor/EditorNode";
+import {
+  EditorGroupBox,
+  EditorGroupNode,
+} from "@/components/editor/EditorGroup";
 import { EditorActionsContext } from "@/components/editor/context";
 import {
   DRAG_PREBUILT,
@@ -81,21 +89,32 @@ import { WorkflowDescriptionDrawer } from "@/components/editor/WorkflowDescripti
 import { WorkflowImprovementsDrawer } from "@/components/editor/WorkflowImprovementsDrawer";
 import { WorkflowSettingsDrawer } from "@/components/editor/WorkflowSettingsDrawer";
 import {
+  type CanvasNode,
+  type EditorGroupData,
   type EditorNodeData,
   type Exit,
+  type XY,
+  display,
   edgeId,
   exitsOfWhen,
   fromGraph,
+  groupsOf,
+  isFoldEdge,
   layout,
   makeNode,
   syncRouteExits,
   whenOfExits,
   toGraph,
 } from "@/components/editor/graph";
+import { foldedId, isGroupId } from "@/lib/step-groups";
 import { emptyNode, prebuiltNode } from "@/lib/workflow-yaml";
 import { useTheme } from "@/lib/theme";
 
-const nodeTypes: NodeTypes = { editor: EditorNodeView };
+const nodeTypes: NodeTypes = {
+  editor: EditorNodeView,
+  foldedGroup: EditorGroupNode,
+  groupBox: EditorGroupBox,
+};
 
 interface Meta {
   name: string;
@@ -130,7 +149,7 @@ function Editor() {
   const save = useSaveWorkflow();
   const reset = useResetWorkflow();
   const navigate = useNavigate();
-  const { screenToFlowPosition } = useReactFlow();
+  const { screenToFlowPosition, fitView } = useReactFlow();
 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<EditorNodeData>>(
     [],
@@ -139,6 +158,11 @@ function Editor() {
   const [meta, setMeta] = useState<Meta>({
     name: routeName ?? "untitled-workflow",
   });
+  // Which groups are folded into one step, and where each folded one sits.
+  // How the canvas is being looked at, not part of the workflow: nothing here
+  // is saved.
+  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
+  const [foldedAt, setFoldedAt] = useState<Record<string, XY>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // The right-hand panels (node inspector, description, UI block,
   // improvements) are mutually exclusive — only one drawer is ever open.
@@ -153,8 +177,17 @@ function Editor() {
     if (!source.data || loadedFor.current === source.data.name) return;
     const wf = fromYaml(source.data.yaml);
     const g = toGraph(wf);
-    setNodes(g.nodes);
+    // Groups open folded, which is what makes a large workflow readable at
+    // all. The one holding the step this link points at opens unfolded.
+    const wanted = wf.nodes.find((n) => n.id === wantedNode)?.group;
+    const fold = new Set(
+      [...groupsOf(g.nodes).keys()].filter((name) => name !== wanted),
+    );
+    const laid = layout(g.nodes, g.edges, fold);
+    setNodes(laid.nodes);
     setEdges(g.edges);
+    setFolded(fold);
+    setFoldedAt(laid.folded);
     setMeta({
       name: wf.name,
       description: wf.description,
@@ -248,7 +281,9 @@ function Editor() {
   // Removing an edge that left a route through an exit also removes that
   // exit's clause from the step's `when:`; a hand-written condition stays.
   const onEdgesChangeWithRoutes = useCallback(
-    (changes: EdgeChange<Edge>[]) => {
+    (all: EdgeChange<Edge>[]) => {
+      // A folded group's edges are drawn, not real: nothing to change.
+      const changes = all.filter((ch) => !("id" in ch && isFoldEdge(ch.id)));
       // target -> the exits removed from it
       const removed = new Map<string, Exit[]>();
       for (const ch of changes) {
@@ -391,9 +426,149 @@ function Editor() {
     [selectedId, nodes, edges, setNodes, setEdges],
   );
 
-  const tidy = useCallback(() => {
-    setNodes((nds) => layout(nds, edges));
-  }, [edges, setNodes]);
+  /** Lay the canvas out again with these groups folded, and make it so. */
+  const arrange = useCallback(
+    (nds: Node<EditorNodeData>[], fold: ReadonlySet<string>) => {
+      const laid = layout(nds, edges, fold);
+      setNodes(laid.nodes);
+      setFolded(fold);
+      setFoldedAt(laid.folded);
+    },
+    [edges, setNodes],
+  );
+
+  const tidy = useCallback(
+    () => arrange(nodes, folded),
+    [arrange, nodes, folded],
+  );
+
+  /** Bring some steps into view, or the whole canvas, once it has re-drawn. */
+  const show = useCallback(
+    (ids?: string[]) => {
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          void fitView({
+            duration: 300,
+            maxZoom: 1,
+            padding: ids ? 0.3 : 0.1,
+            nodes: ids?.map((id) => ({ id })),
+          });
+        }),
+      );
+    },
+    [fitView],
+  );
+
+  // Folding hides a group's steps behind one; unfolding brings them back and
+  // moves the view to them. Either way the canvas is laid out again, since the
+  // room the group takes has changed.
+  const toggleGroup = useCallback(
+    (name: string) => {
+      const fold = new Set(folded);
+      const unfold = fold.has(name);
+      if (unfold) fold.delete(name);
+      else fold.add(name);
+      const members = nodes.filter((n) => n.data.node.group === name);
+      arrange(
+        // A hidden step left selected could be deleted without being seen.
+        unfold
+          ? nodes
+          : nodes.map((n) =>
+              n.data.node.group === name && n.selected
+                ? { ...n, selected: false }
+                : n,
+            ),
+        fold,
+      );
+      if (!unfold && members.some((n) => n.id === selectedId))
+        setSelectedId(null);
+      show(unfold ? members.map((n) => n.id) : undefined);
+    },
+    [arrange, folded, nodes, selectedId, show],
+  );
+
+  const foldAll = useCallback(
+    (fold: boolean) => {
+      arrange(
+        fold
+          ? nodes.map((n) => (n.selected ? { ...n, selected: false } : n))
+          : nodes,
+        new Set(fold ? groupsOf(nodes).keys() : []),
+      );
+      if (fold) setSelectedId(null);
+      show();
+    },
+    [arrange, nodes, show],
+  );
+
+  /** Put `group` on the steps `pick` chooses (or take it off: `undefined`). */
+  const setGroup = useCallback(
+    (pick: (n: Node<EditorNodeData>) => boolean, group: string | undefined) => {
+      setNodes((nds) =>
+        nds.map((n) =>
+          pick(n) ? { ...n, data: { node: { ...n.data.node, group } } } : n,
+        ),
+      );
+    },
+    [setNodes],
+  );
+
+  const renameGroup = useCallback(
+    (name: string) => {
+      const next = window.prompt("Rename this group", name)?.trim();
+      if (!next || next === name) return;
+      setGroup((n) => n.data.node.group === name, next.slice(0, 48));
+    },
+    [setGroup],
+  );
+
+  const ungroup = useCallback(
+    (name: string) => setGroup((n) => n.data.node.group === name, undefined),
+    [setGroup],
+  );
+
+  const selectedSteps = useMemo(
+    () => nodes.filter((n) => n.selected).map((n) => n.id),
+    [nodes],
+  );
+  const groupSelected = useCallback(() => {
+    const name = window
+      .prompt(
+        `Name the group for ${selectedSteps.length === 1 ? "this step" : `these ${selectedSteps.length} steps`}. An existing name adds them to that group.`,
+      )
+      ?.trim();
+    if (!name) return;
+    const ids = new Set(selectedSteps);
+    setGroup((n) => ids.has(n.id), name.slice(0, 48));
+  }, [selectedSteps, setGroup]);
+
+  // What the canvas draws: the steps, with folded groups standing in for
+  // theirs and boxes round the rest.
+  const shown = useMemo(
+    () => display(nodes, edges, folded, foldedAt),
+    [nodes, edges, folded, foldedAt],
+  );
+  const groupNames = useMemo(() => [...groupsOf(nodes).keys()], [nodes]);
+
+  // A group's box and its folded step are drawn from the steps, so a change to
+  // one is not a change to the workflow. Dragging a folded step moves it.
+  const onNodesChangeWithGroups = useCallback(
+    (changes: NodeChange<CanvasNode>[]) => {
+      const real: NodeChange<Node<EditorNodeData>>[] = [];
+      for (const ch of changes) {
+        if (!("id" in ch) || !isGroupId(ch.id)) {
+          real.push(ch as NodeChange<Node<EditorNodeData>>);
+          continue;
+        }
+        if (ch.type !== "position" || !ch.position) continue;
+        const at = ch.position;
+        const name = [...folded].find((f) => foldedId(f) === ch.id);
+        if (name) setFoldedAt((prev) => ({ ...prev, [name]: at }));
+      }
+      if (real.length) onNodesChange(real);
+    },
+    [folded, onNodesChange],
+  );
 
   const doSave = useCallback(() => {
     save.mutate({ name: meta.name, yaml: toYaml(currentWorkflow()) });
@@ -482,8 +657,15 @@ function Editor() {
   );
 
   const actions = useMemo(
-    () => ({ onConfigure: setSelectedId, onDelete: deleteNode, selectedId }),
-    [deleteNode, selectedId],
+    () => ({
+      onConfigure: setSelectedId,
+      onDelete: deleteNode,
+      selectedId,
+      onToggleGroup: toggleGroup,
+      onRenameGroup: renameGroup,
+      onUngroup: ungroup,
+    }),
+    [deleteNode, selectedId, toggleGroup, renameGroup, ungroup],
   );
 
   // The `Settings / Workflows /` trail comes from the settings frame; the
@@ -617,6 +799,29 @@ function Editor() {
             <LayoutGrid />
             Tidy layout
           </DropdownMenuItem>
+          <DropdownMenuItem
+            onClick={groupSelected}
+            disabled={selectedSteps.length === 0}
+            title="Shift-drag on the canvas to select several steps, then put them in one group: a box that folds into a single step."
+          >
+            <Group />
+            {selectedSteps.length > 1
+              ? `Group ${selectedSteps.length} selected steps`
+              : "Group selected step"}
+          </DropdownMenuItem>
+          {/* With some folded and some not, both are useful. */}
+          {groupNames.some((name) => !folded.has(name)) && (
+            <DropdownMenuItem onClick={() => foldAll(true)}>
+              <FoldVertical />
+              Fold all groups
+            </DropdownMenuItem>
+          )}
+          {groupNames.some((name) => folded.has(name)) && (
+            <DropdownMenuItem onClick={() => foldAll(false)}>
+              <UnfoldVertical />
+              Unfold all groups
+            </DropdownMenuItem>
+          )}
           {/* Only once there is something to copy. On a new workflow there is
               no original to leave alone, so the choice would be meaningless. */}
           {routeName && (
@@ -714,13 +919,18 @@ function Editor() {
           >
             <EditorActionsContext.Provider value={actions}>
               <ReactFlow
-                nodes={nodes}
-                edges={edges}
+                nodes={shown.nodes}
+                edges={shown.edges}
                 nodeTypes={nodeTypes}
-                onNodesChange={onNodesChange}
+                onNodesChange={onNodesChangeWithGroups}
                 onEdgesChange={onEdgesChangeWithRoutes}
                 onConnect={onConnect}
                 onNodeClick={(_e, n) => {
+                  if (n.type === "foldedGroup") {
+                    toggleGroup((n.data as EditorGroupData).name);
+                    return;
+                  }
+                  if (n.type !== "editor") return;
                   setSettingsOpen(false);
                   setSelectedId(n.id);
                 }}
@@ -749,6 +959,7 @@ function Editor() {
               catalog={catalog.data}
               workflowProvider={meta.provider}
               workflowModel={meta.model}
+              groups={groupNames}
               onChange={updateNode}
               onClose={() => setSelectedId(null)}
             />

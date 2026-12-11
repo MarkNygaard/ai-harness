@@ -58,6 +58,8 @@ struct RawNode {
     #[serde(default)]
     category: Option<String>,
     #[serde(default)]
+    group: Option<String>,
+    #[serde(default)]
     artifact: Option<String>,
     #[serde(default)]
     timeout: Option<u64>,
@@ -188,6 +190,7 @@ impl RawNode {
             effort,
             context,
             category,
+            group,
             artifact,
             timeout,
             retries,
@@ -306,6 +309,7 @@ impl RawNode {
                 effort,
                 context,
                 category,
+                group,
                 artifact,
                 timeout,
                 retries,
@@ -332,6 +336,7 @@ struct NodeKindParts {
     effort: Option<String>,
     context: ContextMode,
     category: Option<String>,
+    group: Option<String>,
     artifact: Option<String>,
     timeout: Option<u64>,
     retries: u32,
@@ -395,6 +400,14 @@ pub fn parse_workflow(yaml: &str) -> Result<Workflow, DagError> {
                 });
             }
         }
+        if let Some(group) = &parts.group {
+            if !crate::model::is_valid_group_name(group) {
+                return Err(DagError::InvalidGroupName {
+                    node: id,
+                    name: group.clone(),
+                });
+            }
+        }
         nodes.push(Node {
             id,
             depends_on: parts.depends_on,
@@ -405,6 +418,7 @@ pub fn parse_workflow(yaml: &str) -> Result<Workflow, DagError> {
             effort: parts.effort,
             context: parts.context,
             category: parts.category,
+            group: parts.group,
             artifact: parts.artifact,
             timeout: parts.timeout,
             retries: parts.retries,
@@ -440,6 +454,9 @@ pub fn parse_workflow(yaml: &str) -> Result<Workflow, DagError> {
             }
         }
     }
+
+    // A group has to be able to fold into one step.
+    crate::graph::check_groups(&nodes)?;
 
     // Fail loud on dangling references and malformed conditions, so authoring
     // mistakes surface at load time rather than silently no-op'ing at run time.
