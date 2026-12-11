@@ -422,6 +422,9 @@ draw them in one box that folds into a single step:
 - **A run opens with its groups folded,** apart from the one where a step is
   running or has failed. A run keeps the groups the workflow had when it
   started.
+- **The editor's Outline tab lists every step under its group.** Search it by
+  step id or group name. Choosing a step unfolds its group, moves the canvas
+  to it and shows which steps it runs after and leads to.
 - **A group must be able to fold.** Nothing outside a group may come after
   some of its steps and before others: with `a -> x -> b`, `a` and `b` can't
   be a group without `x`. Two groups can't interleave either. Parallel steps

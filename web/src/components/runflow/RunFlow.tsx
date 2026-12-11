@@ -10,6 +10,7 @@ import {
 import "@xyflow/react/dist/style.css";
 import type { NodeView } from "@/types/run";
 import { useTheme } from "@/lib/theme";
+import { highlightEdges } from "@/lib/edge-highlight";
 import { type GroupData, groupsOf, layoutRun, openByDefault } from "./layout";
 import { RunNode } from "./RunNode";
 import { GroupActionsContext, GroupBox, GroupNode } from "./GroupNode";
@@ -109,6 +110,12 @@ export function RunFlow({ nodes: views }: { nodes: NodeView[] }) {
     () => layoutRun(views, folded),
     [views, folded],
   );
+  // Pointing at a step brings out what it connects to.
+  const [hoverId, setHoverId] = useState<string | null>(null);
+  const shownEdges = useMemo(
+    () => highlightEdges(edges, hoverId),
+    [edges, hoverId],
+  );
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [moved, setMoved] = useState(false);
   const [focus, setFocus] = useState<Focus | null>(null);
@@ -153,7 +160,7 @@ export function RunFlow({ nodes: views }: { nodes: NodeView[] }) {
     <GroupActionsContext.Provider value={groupActions}>
       <ReactFlow
         nodes={nodes}
-        edges={edges}
+        edges={shownEdges}
         nodeTypes={nodeTypes}
         fitView
         fitViewOptions={FIT}
@@ -165,6 +172,10 @@ export function RunFlow({ nodes: views }: { nodes: NodeView[] }) {
         minZoom={0.2}
         maxZoom={1.5}
         nodesConnectable={false}
+        onNodeMouseEnter={(_e, n) => {
+          if (n.type !== "groupBox") setHoverId(n.id);
+        }}
+        onNodeMouseLeave={() => setHoverId(null)}
         onNodeClick={(_e, n) => {
           if (n.type === "run") setSelectedId(n.id);
           else if (n.type === "foldedGroup") toggle((n.data as GroupData).name);
