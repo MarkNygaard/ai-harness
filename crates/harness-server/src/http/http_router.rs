@@ -620,6 +620,17 @@ pub(super) fn build_router(state: Arc<AppState>) -> Router {
             axum::routing::patch(super::claude_accounts::update_account)
                 .delete(super::claude_accounts::delete_account),
         )
+        // Several ChatGPT subscriptions: list, rename, remove. Each is added
+        // by signing in through "Connect ChatGPT" below.
+        .route(
+            "/api/codex-accounts",
+            get(super::codex_accounts::list_accounts),
+        )
+        .route(
+            "/api/codex-accounts/{id}",
+            axum::routing::patch(super::codex_accounts::update_account)
+                .delete(super::codex_accounts::delete_account),
+        )
         // Per-project credential overrides (linear / github only).
         .route(
             "/api/projects/{project}/credentials",

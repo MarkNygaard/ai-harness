@@ -197,17 +197,30 @@ export function startCodexConnect(): Promise<CodexConnectStart> {
   });
 }
 
-/** Exchange the pasted redirect URL (or bare code) for tokens. */
+export interface CodexConnectResult extends KimiPoll {
+  /** The account the sign-in landed in: an existing one, or a new one. */
+  account?: string | null;
+}
+
+/**
+ * Exchange the pasted redirect URL (or bare code) for tokens. Signing in as a
+ * ChatGPT account already connected refreshes it; another one is added, named
+ * `label` when given.
+ */
 export function completeCodexConnect(
   redirect: string,
   state: string,
   verifier: string,
-): Promise<KimiPoll> {
-  return apiJson<KimiPoll>("/api/credentials/codex/connect/complete", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ redirect, state, verifier }),
-  });
+  label?: string,
+): Promise<CodexConnectResult> {
+  return apiJson<CodexConnectResult>(
+    "/api/credentials/codex/connect/complete",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ redirect, state, verifier, label }),
+    },
+  );
 }
 
 export function useDeleteCredential() {

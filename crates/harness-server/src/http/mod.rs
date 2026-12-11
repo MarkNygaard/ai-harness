@@ -12,6 +12,7 @@ pub(crate) mod categories_routes;
 pub(crate) mod chat_integrations;
 pub(crate) mod chat_routes;
 pub(crate) mod claude_accounts;
+pub(crate) mod codex_accounts;
 pub(crate) mod codex_routes;
 pub(crate) mod credentials_routes;
 pub(crate) mod dashboard_routes;

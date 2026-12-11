@@ -1,9 +1,9 @@
+import { ChatGptAccounts } from "./ChatGptAccounts";
 import { ClaudeAccounts } from "./ClaudeAccounts";
 import { KeyRound } from "lucide-react";
 import { SettingsShell } from "@/components/SettingsShell";
 import { useCredentials } from "@/lib/credentials";
 import {
-  CodexConnectCard,
   KimiConnectCard,
   ProviderCard,
   ProviderSummary,
@@ -63,21 +63,17 @@ export function SubscriptionsPage() {
             credentialOnly
             usageCardProvider="claude"
           >
-            <ProviderCard
-              provider={providerDef("claude")}
-              configured={is("claude")}
-            />
             <ClaudeAccounts />
           </ProviderSummary>
           <ProviderSummary
             provider="codex"
             label="ChatGPT"
-            help="Your ChatGPT subscription. Backs `openai-codex/*` models on omp."
+            help="Your ChatGPT subscriptions. Back `openai-codex/*` models on omp."
             configured={is("codex")}
             credentialOnly
             usageCardProvider="codex"
           >
-            <CodexConnectCard configured={is("codex")} />
+            <ChatGptAccounts />
           </ProviderSummary>
           <ProviderSummary
             provider="pi"

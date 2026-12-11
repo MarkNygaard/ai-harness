@@ -29,13 +29,10 @@ import {
 import {
   startKimiConnect,
   pollKimiConnect,
-  startCodexConnect,
-  completeCodexConnect,
   useCredentials,
   useDeleteCredential,
   useSetCredential,
   type KimiConnectStart,
-  type CodexConnectStart,
 } from "@/lib/credentials";
 import { LANE_FOR_CREDENTIAL } from "@/lib/billing";
 import { useEnrollment, usePublisher } from "@/lib/library";
@@ -752,133 +749,6 @@ export function KimiConnectCard({ configured }: { configured: boolean }) {
     </div>
   );
 }
-
-/**
- * ChatGPT browser/PKCE login: Connect → sign in in the tab that opens →
- * the browser redirects to a localhost URL that won't load → paste that URL back
- * → we exchange it for tokens. (PKCE, not device-code — device-code needs a
- * ChatGPT workspace setting many accounts don't have.)
- */
-export function CodexConnectCard({ configured }: { configured: boolean }) {
-  const qc = useQueryClient();
-  const [phase, setPhase] = useState<
-    "idle" | "await_paste" | "exchanging" | "connected" | "error"
-  >("idle");
-  const [start, setStart] = useState<CodexConnectStart | null>(null);
-  const [redirect, setRedirect] = useState("");
-  const [msg, setMsg] = useState<string | null>(null);
-
-  async function begin() {
-    setMsg(null);
-    setRedirect("");
-    try {
-      const s = await startCodexConnect();
-      setStart(s);
-      setPhase("await_paste");
-      window.open(s.authorize_url, "_blank", "noopener");
-    } catch (e) {
-      setPhase("error");
-      setMsg((e as Error).message);
-    }
-  }
-
-  async function complete() {
-    if (!start || !redirect.trim()) return;
-    setMsg(null);
-    setPhase("exchanging");
-    try {
-      const r = await completeCodexConnect(
-        redirect.trim(),
-        start.state,
-        start.verifier,
-      );
-      if (r.status === "connected") {
-        setPhase("connected");
-        qc.invalidateQueries({ queryKey: ["credentials"] });
-      } else {
-        setPhase("error");
-        setMsg(r.message ?? "Authorization failed.");
-      }
-    } catch (e) {
-      setPhase("error");
-      setMsg((e as Error).message);
-    }
-  }
-
-  return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-center gap-2 text-sm font-semibold">
-        ChatGPT subscription
-        {configured ? (
-          <Badge variant="success">
-            <Check className="h-3 w-3" /> connected
-          </Badge>
-        ) : (
-          <Badge variant="outline">not connected</Badge>
-        )}
-      </div>
-      <Button
-        size="sm"
-        className="self-start"
-        onClick={begin}
-        disabled={phase === "exchanging"}
-      >
-        {phase === "exchanging" && (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-        )}
-        {configured ? "Reconnect" : "Connect ChatGPT"}
-      </Button>
-      <div>
-        <p className="mb-3 text-xs text-muted-foreground">
-          Uses your ChatGPT subscription for the <code>openai-codex/*</code>{" "}
-          models on the Pi&nbsp;/&nbsp;omp CLI. Click Connect, sign in in the
-          tab that opens. Your browser then redirects to a{" "}
-          <code>localhost:1455</code> URL that <em>won’t load</em> — copy that
-          URL from the address bar and paste it below. The credential is stored
-          encrypted and imported into omp, which refreshes it.
-        </p>
-        {(phase === "await_paste" || phase === "exchanging") && start && (
-          <div className="flex flex-col gap-2 text-sm">
-            <span className="text-muted-foreground">
-              Didn’t open?{" "}
-              <a
-                href={start.authorize_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-accent-orange hover:underline"
-              >
-                Open the sign-in page <ExternalLink className="h-3 w-3" />
-              </a>
-            </span>
-            <input
-              value={redirect}
-              onChange={(e) => setRedirect(e.target.value)}
-              placeholder="http://localhost:1455/auth/callback?code=…&state=…"
-              className="h-8 rounded-md border border-input bg-transparent px-2.5 font-mono text-[12px] outline-none focus:ring-2 focus:ring-ring"
-            />
-            <div>
-              <Button
-                size="sm"
-                onClick={complete}
-                disabled={phase === "exchanging" || !redirect.trim()}
-              >
-                {phase === "exchanging" ? "Exchanging…" : "Complete connection"}
-              </Button>
-            </div>
-          </div>
-        )}
-        {phase === "connected" && (
-          <p className="text-sm text-status-success">
-            Connected ✓ — Pi’s ChatGPT models are ready.
-          </p>
-        )}
-        {phase === "error" && <p className="text-sm text-destructive">{msg}</p>}
-        <BillingFields lane="gpt" />
-      </div>
-    </div>
-  );
-}
-
 export function ProviderCard({
   provider,
   configured,
@@ -971,7 +841,7 @@ export function ProviderCard({
                 variant="ghost"
                 size="sm"
                 className="ml-auto"
-                onClick={() => del.mutate(provider.id)}
+                onClick={() => del.mutate(credentialKey ?? provider.id)}
                 disabled={del.isPending}
                 title="Clear stored credential"
               >
