@@ -136,12 +136,7 @@ pub(crate) async fn cached_usage(state: &RunsState) -> UsageResponse {
     if (creds.codex && show_codex) || (creds.kimi && show_kimi) {
         let broker = fetch_broker_reports().await;
         if creds.codex && show_codex {
-            subscriptions.push(broker_subscription(
-                "codex",
-                "ChatGPT (Codex)",
-                "openai-codex",
-                &broker,
-            ));
+            subscriptions.extend(codex_cards(state, &broker).await);
         }
         if creds.kimi && show_kimi {
             subscriptions.push(broker_subscription(
@@ -175,10 +170,13 @@ pub(crate) async fn weekly_window_for(
     cli: &str,
 ) -> Option<(f64, Option<chrono::DateTime<chrono::Utc>>)> {
     let report = cached_usage(state).await;
-    let sub = report
-        .subscriptions
-        .iter()
-        .find(|s| s.cli == cli && s.available)?;
+    let mut subs = report.subscriptions.iter().filter(|s| s.cli == cli);
+    let sub = subs.next().filter(|s| s.available)?;
+    // With several accounts, one gauge says nothing about the spend they
+    // share: leave the estimate to what was entered by hand.
+    if subs.next().is_some() {
+        return None;
+    }
     let window = sub.windows.iter().find(|w| w.label == "Weekly")?;
     let resets_at = window
         .resets_at
@@ -626,7 +624,58 @@ fn broker_subscription(
     else {
         return unavailable(cli, label, "no usage reported for this subscription yet");
     };
+    report_card(cli, label.to_string(), report)
+}
 
+/// ChatGPT usage: one card, or one per account when several are connected.
+/// omp reports each login separately, tagged with its ChatGPT account id.
+async fn codex_cards(
+    state: &RunsState,
+    broker: &Result<Vec<serde_json::Value>, String>,
+) -> Vec<SubscriptionUsage> {
+    const LABEL: &str = "ChatGPT (Codex)";
+    let reports: Vec<&serde_json::Value> = match broker {
+        Ok(r) => r
+            .iter()
+            .filter(|r| r.get("provider").and_then(|p| p.as_str()) == Some("openai-codex"))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    if reports.len() <= 1 {
+        return vec![broker_subscription("codex", LABEL, "openai-codex", broker)];
+    }
+    let accounts = match state.cred_store().await {
+        Ok(store) => super::codex_accounts::list(store).await,
+        Err(_) => Vec::new(),
+    };
+    reports
+        .into_iter()
+        .map(|report| {
+            let meta = report.get("metadata");
+            let meta_str = |k: &str| {
+                meta.and_then(|m| m.get(k))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            };
+            let account_id = meta_str("accountId");
+            let known = accounts
+                .iter()
+                .find(|a| a.account_id.is_some() && a.account_id == account_id);
+            let name = known
+                .map(|a| a.label.clone())
+                .or_else(|| meta_str("email"))
+                .unwrap_or_else(|| "ChatGPT".to_string());
+            let mut card = report_card("codex", format!("{LABEL} · {name}"), report);
+            card.account = known.map(|a| a.id.clone()).or(account_id);
+            card.account_label = Some(name);
+            card
+        })
+        .collect()
+}
+
+/// One usage report as a card.
+fn report_card(cli: &'static str, label: String, report: &serde_json::Value) -> SubscriptionUsage {
     let mut windows = Vec::new();
     if let Some(limits) = report.get("limits").and_then(|l| l.as_array()) {
         for limit in limits {
@@ -677,7 +726,7 @@ fn broker_subscription(
     }
     SubscriptionUsage {
         cli,
-        label: label.to_string(),
+        label,
         account: None,
         account_label: None,
         weight: None,

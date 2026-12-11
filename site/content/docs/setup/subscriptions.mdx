@@ -26,10 +26,11 @@ key rather than a login, and covers `moonshotai/*` models.
 
 ## Several Claude accounts
 
-You can connect more than one Claude subscription. Under the Claude card,
-**Add a Claude account** gives each one a name and its own credential. Each
+You can connect more than one Claude subscription. In the Claude dialog,
+**Add account** takes a name and the account's credential together. Each
 account gets its own Claude Code config folder, so their logins, settings and
-sessions never mix.
+sessions never mix. **Replace credential** on an account pastes a new one, and
+**Disconnect** in that panel removes it.
 
 With two or more connected, each run picks an account when it starts:
 
@@ -55,6 +56,29 @@ account each Claude step used.
 Check your provider's terms before pooling subscriptions. Seats on a Team or
 Enterprise plan are meant for this; several personal Pro or Max accounts used
 to get past each one's limits may not be.
+
+## Several ChatGPT accounts
+
+You can connect more than one ChatGPT subscription too. In the ChatGPT dialog,
+**Add account** runs the same sign-in as the first one, with an optional name.
+
+- **Pi chooses between them, not the harness.** Pi keeps every ChatGPT login
+  side by side. Each run uses the one with the most room left and moves to
+  another when one reaches its limit.
+- **Each ChatGPT workspace is its own account.** Signing in again as an
+  account that is already connected refreshes it rather than adding it twice.
+  **Sign in again** on an account does exactly that.
+- **Removing one leaves the others.** The trash button on an account removes
+  its record and signs Pi out of that account only.
+- **One usage card per account.** With two or more, the dashboard groups them
+  under ChatGPT, one line each.
+
+With several ChatGPT accounts, the plan's estimated monthly value is no longer
+measured from the weekly usage gauge, since one account's gauge says nothing
+about the spend they share. It keeps the last value until you enter one.
+
+The same caution as for Claude applies: check OpenAI's terms before pooling
+personal subscriptions.
 
 ## Cursor bills its own models differently from the rest
 

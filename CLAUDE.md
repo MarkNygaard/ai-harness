@@ -216,6 +216,13 @@ tests are the source of truth.*
   Claude steps to the account with the most weighted headroom and fails over
   at a usage limit. A code path that starts Claude for a run must go through
   `DispatchAgent`, or it ignores the pool and uses the first account.
+- **Several ChatGPT accounts** — each "Connect ChatGPT" sign-in is an account:
+  the first is the `codex` credential, each further one `codex:<id>`
+  (`harness-server` `http/codex_accounts.rs`). Unlike Claude, the harness does
+  not choose between them: omp keeps one `openai-codex` login per ChatGPT
+  account and ranks and rotates them itself. A sign-in as an account already
+  on record refreshes that row; removing one disables only its login in omp's
+  `agent.db`, matched on `accountId`.
 - **Filesystem confinement** — every step's process (Claude, Pi, Cursor, and
   `bash`/`script` bodies) is confined with Landlock to writing only in its
   workspace, the clones' git dirs, temp, the shared caches and the agents' state

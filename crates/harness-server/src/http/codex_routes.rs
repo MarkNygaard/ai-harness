@@ -112,6 +112,10 @@ pub struct ConnectCompleteRequest {
     pub redirect: String,
     pub state: String,
     pub verifier: String,
+    /// A name for a new account. Signing in again as an account already on
+    /// record refreshes that one and keeps its name.
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -218,9 +222,21 @@ pub async fn connect_complete(
     })
     .to_string();
 
-    let mut fields = store.get("codex").await.ok().flatten().unwrap_or_default();
+    // Each ChatGPT account is its own row (see `codex_accounts`): the one
+    // already on record for this account, else a new one.
+    let key = super::codex_accounts::row_for_sign_in(store, &account_id).await;
+    let mut fields = store.get(&key).await.ok().flatten().unwrap_or_default();
     fields.insert("auth_json".to_string(), auth_json.clone());
-    if let Err(e) = store.set("codex", &fields).await {
+    fields.insert("account_id".to_string(), omp_account_id.clone());
+    if let Some(label) = req
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+    {
+        fields.insert("label".to_string(), label.to_string());
+    }
+    if let Err(e) = store.set(&key, &fields).await {
         return err(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("store credential: {e}"),
@@ -237,7 +253,9 @@ pub async fn connect_complete(
             format!("stored the ChatGPT tokens, but provisioning omp's openai-codex failed: {e}"),
         );
     }
-    Json(serde_json::json!({ "status": "connected" })).into_response()
+    super::usage_routes::invalidate_cache().await;
+    let id = super::codex_accounts::id_for_key(&key);
+    Json(serde_json::json!({ "status": "connected", "account": id })).into_response()
 }
 
 /// Provision omp's `openai-codex` credential from the ChatGPT OAuth tokens, so
@@ -296,8 +314,21 @@ async fn provision_omp_codex(
     Ok(())
 }
 
+/// The ChatGPT plan (`plus`, `pro`, `team`, …) a token was issued for.
+pub(crate) fn plan_from_jwt(jwt: &str) -> Option<String> {
+    let payload_b64 = jwt.split('.').nth(1)?;
+    let decoded = B64.decode(payload_b64).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
+    value
+        .get(JWT_CLAIM_PATH)?
+        .get("chatgpt_plan_type")?
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// Read a string claim from a JWT payload (best-effort).
-fn jwt_claim_str(jwt: &str, claim: &str) -> Option<String> {
+pub(crate) fn jwt_claim_str(jwt: &str, claim: &str) -> Option<String> {
     let payload_b64 = jwt.split('.').nth(1)?;
     let decoded = B64.decode(payload_b64).ok()?;
     let value: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
