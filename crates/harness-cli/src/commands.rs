@@ -393,6 +393,10 @@ pub enum Command {
         /// The new title: one line, at most 200 characters
         title: String,
     },
+    /// Print the failed steps of the run this step belongs to, as JSON: each
+    /// step's id, the runner's note, the end of its output and a likely cause
+    /// (used by workflow steps that report a failure)
+    Failures,
     /// Run untrusted code from the target with no network, a clean
     /// environment, resource limits, and writes only to a scratch folder.
     /// Refuses to run where the kernel can't enforce all of that.
@@ -985,6 +989,14 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
                 .await
                 .map_err(|e| anyhow::anyhow!(e))?;
             println!("{message}");
+        }
+        Command::Failures => {
+            // Same grant as `harness linear`: a step only ever reads its own
+            // run. See `harness_server::failures_cli`.
+            let failed = harness_server::failures_cli::list()
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+            println!("{failed}");
         }
         Command::Title { title } => {
             // Same grant as `harness linear`, which names the run: a step can
@@ -1752,6 +1764,14 @@ mod tests {
             _ => panic!("expected title"),
         }
         assert!(Cli::try_parse_from(["harness", "title"]).is_err());
+    }
+
+    /// `harness failures` takes no arguments.
+    #[test]
+    fn cli_parses_failures() {
+        let cli = Cli::try_parse_from(["harness", "failures"]).expect("failures should parse");
+        assert!(matches!(cli.command, Command::Failures));
+        assert!(Cli::try_parse_from(["harness", "failures", "extra"]).is_err());
     }
 
     /// `harness linear comments --issue ECOM-12`, the read #505 asked for.

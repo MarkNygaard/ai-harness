@@ -565,6 +565,7 @@ pub(super) fn build_router(state: Arc<AppState>) -> Router {
             get(super::integrations::sentry_get),
         )
         .route("/api/run/title", post(run_title_routes::set_title))
+        .route("/api/run/failures", post(super::run_failures::failures))
         .route("/api/run/linear/issue", post(run_linear_routes::issue))
         .route(
             "/api/run/linear/comments",

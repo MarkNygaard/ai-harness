@@ -319,30 +319,42 @@ mod tests {
     /// ready column, and for a piece of an epic that is where the supervisor
     /// grades it and starts the next one: ERP-141 was declined for having no
     /// checks, still reached Done, and the epic advanced without it.
+    ///
+    /// The merge itself is a script, so what it checks is what happens: the
+    /// commit merged is the one the checks ran on, the review is asked again
+    /// after the branch is brought up to date, and `github-actions[bot]`'s
+    /// approval does not count.
     #[test]
-    fn task_merge_merges_without_ci_and_cancels_when_it_does_not_merge() {
+    fn task_merge_lands_by_script_and_cancels_when_it_does_not_merge() {
         let yaml = default_workflow("task-merge").expect("registered");
         let wf = harness_dag::parse_workflow(yaml).expect("bundled workflow must parse");
         let node = |id: &str| wf.nodes.iter().find(|n| n.id == id).expect(id);
 
-        let harness_dag::NodeKind::Prompt(merge) = &node("merge").kind else {
-            panic!("merge is a prompt node");
+        let harness_dag::NodeKind::Bash(land) = &node("land").kind else {
+            panic!("land is a bash node, not an agent");
         };
         assert!(
-            !merge.contains("no checks exist at all: do NOT merge"),
+            land.contains("--match-head-commit \"$sha\""),
+            "only the commit the checks ran on may be merged"
+        );
+        assert!(
+            land.contains("return 2") && !land.contains("[ \"$status\" -eq 2 ] && finish"),
             "a repository without CI must still be merged"
         );
         assert!(
-            merge.contains("no checks reported"),
-            "the no-checks case must be handled explicitly, with a re-check for slow CI"
+            land.contains("github-actions[bot]") && land.contains("trusted_approvals"),
+            "an approval any workflow can give must not count"
         );
+        for forbidden in ["--admin", " --auto "] {
+            assert!(!land.contains(forbidden), "land must never use {forbidden}");
+        }
 
         let gate = node("not-merged");
         assert!(matches!(gate.kind, harness_dag::NodeKind::Cancel(_)));
         assert!(
             gate.when
                 .as_deref()
-                .is_some_and(|w| w.contains("$merge.output.merged != 'true'")),
+                .is_some_and(|w| w.contains("$outcome.output.route == 'not-merged'")),
             "a merge that did not happen must cancel: {:?}",
             gate.when
         );
@@ -512,7 +524,10 @@ mod tests {
                 .find(|n| n.id == id)
                 .unwrap_or_else(|| panic!("missing node `{id}`"))
         };
-        assert_eq!(node("record-verified-head").depends_on, vec!["validate"]);
+        // After the scope guard, which runs after `validate`: a repo it
+        // reverts is not part of what was verified or shipped.
+        assert_eq!(node("record-verified-head").depends_on, vec!["guard-scope"]);
+        assert_eq!(node("guard-scope").depends_on, vec!["validate"]);
         assert_eq!(
             node("finalize-pr").depends_on,
             vec!["record-verified-head"],
@@ -1010,7 +1025,9 @@ mod tests {
         let runner = Scripted::new(outputs);
         let vars = harness_dag::VarContext::new()
             .set("ARGUMENTS", "AIH-7")
-            .set("ISSUE_ID", "issue-uuid");
+            .set("ISSUE_ID", "issue-uuid")
+            .set("ARTIFACTS_DIR", "/tmp/artifacts")
+            .set("WORKFLOW_ID", "run-1");
         let report = harness_dag::run_workflow(&wf, &runner, &vars)
             .await
             .unwrap();
@@ -1029,7 +1046,8 @@ mod tests {
             .set("TASK_TITLE", "NIL-10")
             .set("ARTIFACTS_DIR", "/tmp/artifacts")
             .set("BASE_BRANCH", "main")
-            .set("HARNESS_REPOS", "");
+            .set("HARNESS_REPOS", "")
+            .set("WORKFLOW_ID", "run-1");
         let report = harness_dag::run_workflow(&wf, &runner, &vars)
             .await
             .unwrap();
@@ -1295,7 +1313,10 @@ mod tests {
         let (_, runner) = run_task_merge(&[
             ("resolve-pr", OPEN_PR),
             ("review", r#"{"approved":true,"decision":"APPROVED"}"#),
-            ("merge", r#"{"merged":true,"summary":"merged"}"#),
+            (
+                "land",
+                r#"{"outcome":"merged","reason":"merged abc1234 in round 1"}"#,
+            ),
         ])
         .await;
         let calls = runner.calls.lock().unwrap();
@@ -1323,7 +1344,7 @@ mod tests {
         ])
         .await;
         assert_eq!(report.status, harness_dag::RunStatus::Completed);
-        assert!(!runner.ran("merge"), "an unapproved PR is never merged");
+        assert!(!runner.ran("land"), "an unapproved PR is never merged");
         let linear = runner.linear();
         assert_eq!(linear.len(), 2, "{linear:?}");
         assert!(linear[0].contains("In Review"), "{linear:?}");
@@ -1335,11 +1356,14 @@ mod tests {
         let (report, runner) = run_task_merge(&[
             ("resolve-pr", OPEN_PR),
             ("review", r#"{"approved":true,"decision":"APPROVED"}"#),
-            ("merge", r#"{"merged":true,"summary":"merged"}"#),
+            (
+                "land",
+                r#"{"outcome":"merged","reason":"merged abc1234 in round 1"}"#,
+            ),
         ])
         .await;
         assert_eq!(report.status, harness_dag::RunStatus::Completed);
-        assert!(runner.ran("merge"));
+        assert!(runner.ran("land"));
         assert!(!runner.ran("resolve-conflicts"), "no conflicts to resolve");
         let linear = runner.linear();
         assert_eq!(linear.len(), 1, "{linear:?}");
@@ -1353,13 +1377,185 @@ mod tests {
         let (report, runner) = run_task_merge(&[
             ("resolve-pr", OPEN_PR),
             ("review", r#"{"approved":true,"decision":"APPROVED"}"#),
-            ("merge", r#"{"merged":false,"summary":"check `ci` failed"}"#),
+            (
+                "land",
+                r#"{"outcome":"not-merged","reason":"a check failed on abc1234"}"#,
+            ),
         ])
         .await;
         assert_eq!(report.status, harness_dag::RunStatus::Cancelled);
         let linear = runner.linear();
         assert_eq!(linear.len(), 1, "{linear:?}");
         assert!(linear[0].starts_with("linear:comment"), "{linear:?}");
+    }
+
+    /// `land` found the approval gone after bringing the branch up to date:
+    /// back to review with its reason, not a failed or cancelled run.
+    #[tokio::test]
+    async fn task_merge_sends_a_pr_whose_approval_went_back_to_review() {
+        let (report, runner) = run_task_merge(&[
+            ("resolve-pr", OPEN_PR),
+            ("review", r#"{"approved":true,"decision":"APPROVED"}"#),
+            (
+                "land",
+                r#"{"outcome":"not-approved","reason":"GitHub says the review is REVIEW_REQUIRED"}"#,
+            ),
+        ])
+        .await;
+        assert_eq!(report.status, harness_dag::RunStatus::Completed);
+        assert!(runner.ran("explain-land"));
+        assert!(
+            !runner.ran("explain"),
+            "the approval route's reason is not this one"
+        );
+        let linear = runner.linear();
+        assert_eq!(linear.len(), 2, "{linear:?}");
+        assert!(linear[0].contains("In Review"), "{linear:?}");
+        assert!(!runner.ran("done"));
+    }
+
+    /// A merge step that breaks fails the run, and the issue hears why.
+    #[tokio::test]
+    async fn task_merge_says_on_the_issue_when_a_step_fails() {
+        let (report, runner) = run_task_merge(&[
+            ("resolve-pr", OPEN_PR),
+            ("review", r#"{"approved":true,"decision":"APPROVED"}"#),
+            ("land", "FAIL:gh: command not found"),
+        ])
+        .await;
+        assert_eq!(report.status, harness_dag::RunStatus::Failed);
+        assert!(!runner.ran("done"));
+        assert!(runner.ran("explain-failure") && runner.ran("report-failure"));
+    }
+
+    /// A merged PR is not a failure to report.
+    #[tokio::test]
+    async fn task_merge_reports_no_failure_when_it_merges() {
+        let (_, runner) = run_task_merge(&[
+            ("resolve-pr", OPEN_PR),
+            ("review", r#"{"approved":true,"decision":"APPROVED"}"#),
+            ("land", r#"{"outcome":"merged","reason":"merged"}"#),
+        ])
+        .await;
+        assert!(!runner.ran("explain-failure"));
+    }
+
+    // ── `task`: failures, the scope guard, and when the issue moves ─────────
+
+    /// A step that fails is explained on the issue, and the issue does not
+    /// move to In Review: the review and the final gate are what send it there,
+    /// not the pull request opening.
+    #[tokio::test]
+    async fn a_task_that_fails_says_so_on_the_issue_and_stays_out_of_review() {
+        let (report, runner) = run_bundled(
+            "task",
+            &[
+                ("classify", r#"{"mode":"task"}"#),
+                ("validate", r#"{"passed":true}"#),
+                ("verify-pr-base", "FAIL:gh: could not re-target"),
+            ],
+        )
+        .await;
+        assert_eq!(report.status, harness_dag::RunStatus::Failed);
+        assert!(runner.ran("finalize-pr"), "the PR was opened");
+        assert_eq!(moves(&runner), ["In Progress"], "never to In Review");
+        assert!(runner.ran("explain-failure") && runner.ran("report-failure"));
+        assert!(!runner.ran("piece-failed"), "a task is not a piece");
+    }
+
+    #[tokio::test]
+    async fn a_task_that_passes_reports_no_failure() {
+        let (_, runner) = run_task(&[("classify", r#"{"mode":"task"}"#)]).await;
+        assert!(!runner.ran("explain-failure"));
+        assert!(!runner.ran("preserve-on-invalid"), "validation passed");
+        assert!(runner.ran("guard-scope") && runner.ran("link-pr"));
+    }
+
+    /// A piece whose build fails is handed to a person and the epic told,
+    /// instead of the epic waiting on it with nothing said.
+    #[tokio::test]
+    async fn a_piece_that_fails_before_its_grade_stops_for_a_person() {
+        let (report, runner) =
+            run_task(&[("classify", PIECE), ("implement-tasks", "FAIL:boom")]).await;
+        assert_eq!(report.status, harness_dag::RunStatus::Failed);
+        assert_eq!(moves(&runner), ["In Progress", "In Review"]);
+        assert!(runner.ran("report-failure") && runner.ran("report-piece-failed"));
+        assert!(!runner.ran("grade"));
+        // Not reported as a merge GitHub refused: the piece never got that far.
+        assert!(!runner.ran("merge-refused") && !runner.ran("report-merge-refused"));
+    }
+
+    /// A failed validation keeps the work, on the run's branch, before the
+    /// issue hears about it and the run cancels.
+    #[tokio::test]
+    async fn a_failed_validation_keeps_the_work_and_says_where() {
+        let (report, runner) = run_bundled(
+            "task",
+            &[
+                ("validate", r#"{"passed":false,"summary":"lint"}"#),
+                (
+                    "preserve-on-invalid",
+                    "The work so far is kept, unvalidated, on the branch `run/x`.",
+                ),
+            ],
+        )
+        .await;
+        assert_eq!(report.status, harness_dag::RunStatus::Cancelled);
+        let calls = runner.calls.lock().unwrap();
+        let order: Vec<&str> = calls.iter().map(|(id, _)| id.as_str()).collect();
+        let at = |id: &str| order.iter().position(|n| *n == id).expect(id);
+        assert!(at("preserve-on-invalid") < at("report-invalid"));
+        drop(calls);
+        assert!(!runner.ran("finalize-pr"));
+    }
+
+    /// The rules a script enforces instead of a prompt: the scope guard sits
+    /// between validation and the pull requests, and the issue link is written
+    /// before the review loop starts.
+    #[test]
+    fn task_guards_its_scope_and_links_its_pull_requests() {
+        let wf = harness_dag::parse_workflow(default_workflow("task").unwrap()).unwrap();
+        let node = |id: &str| wf.nodes.iter().find(|n| n.id == id).expect(id);
+        assert_eq!(node("validate").depends_on, ["scope"]);
+        assert_eq!(node("scope").depends_on, ["implement-tasks"]);
+        assert_eq!(node("link-pr").depends_on, ["verify-pr-base"]);
+        assert_eq!(node("pi-review-fix-loop").depends_on, ["link-pr"]);
+        assert_eq!(node("in-review").depends_on, ["final-verify-loop"]);
+        let harness_dag::NodeKind::Bash(link) = &node("link-pr").kind else {
+            panic!("link-pr is a script");
+        };
+        assert!(link.contains("Closes") && link.contains("Refs"));
+        let harness_dag::NodeKind::Bash(keep) = &node("preserve-on-invalid").kind else {
+            panic!("preserve-on-invalid is a script");
+        };
+        assert!(
+            keep.contains("run/*)") && keep.contains("commit-tree"),
+            "only the run's own branch, and without touching the worktree"
+        );
+        let harness_dag::NodeKind::Bash(explain) = &node("explain-failure").kind else {
+            panic!("explain-failure is a script");
+        };
+        assert!(explain.contains("harness failures"));
+        assert_eq!(
+            node("explain-failure").trigger_rule,
+            harness_dag::TriggerRule::OneFailed
+        );
+    }
+
+    /// Every step of the two lifecycle workflows is in a group, apart from the
+    /// one-step epic start, so a run opens as a handful of folded stages.
+    #[test]
+    fn the_lifecycle_workflows_are_grouped() {
+        for name in ["task", "task-merge"] {
+            let wf = harness_dag::parse_workflow(default_workflow(name).unwrap()).unwrap();
+            let loose: Vec<&str> = wf
+                .nodes
+                .iter()
+                .filter(|n| n.group.is_none() && n.id != "epic-start")
+                .map(|n| n.id.as_str())
+                .collect();
+            assert!(loose.is_empty(), "`{name}` has ungrouped steps: {loose:?}");
+        }
     }
 
     /// A node that derives its scope from `origin/$BASE_BRANCH` must also say

@@ -199,6 +199,24 @@ One line, at most 200 characters. The run is the one whose grant the step
 holds, so a step can only rename its own run. The name stays when the run
 finishes.
 
+## `harness failures`
+
+Print the failed steps of the run a step belongs to, as JSON. It is for a step
+that reports a failure: one with `trigger_rule: one_failed`, which runs after
+something before it failed.
+
+```bash
+harness failures | jq -r '.failed[] | "\(.node): \(.cause // .note)"'
+```
+
+Each entry has the step's `node` id, the runner's `note` (an exit code, a
+timeout), the last few lines of its output as `tail`, and a `cause` when the
+failure looks like one a person can act on without opening the run: the
+provider out of credits or at a usage limit, a rate limit, a timeout, or a
+broken checkout. The run is the one whose grant the step holds, so a step can
+only read its own run. `task` uses it to say on the issue which step failed and
+why.
+
 ## `harness sandbox`
 
 Run code you don't trust, such as the project a security audit is checking,
