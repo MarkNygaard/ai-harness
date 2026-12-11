@@ -21,7 +21,8 @@ import { type EditorNodeData, nodeKind } from "./graph";
 import { useEditorActions } from "./context";
 import { useLinearConnections } from "@/lib/linear";
 
-const KIND_ICON: Record<NodeKindId, typeof Bot> = {
+/** The icon for each kind of step, wherever a step is listed. */
+export const KIND_ICON: Record<NodeKindId, typeof Bot> = {
   prompt: Bot,
   command: FileCode2,
   bash: SquareTerminal,

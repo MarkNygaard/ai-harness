@@ -83,7 +83,10 @@ import {
   DRAG_SAVED,
   Palette,
 } from "@/components/editor/Palette";
+import { Outline } from "@/components/editor/Outline";
 import { PropertiesDrawer } from "@/components/editor/PropertiesDrawer";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { highlightEdges } from "@/lib/edge-highlight";
 import { VersionHistoryDialog } from "@/components/editor/VersionHistoryDialog";
 import { WorkflowDescriptionDrawer } from "@/components/editor/WorkflowDescriptionDrawer";
 import { WorkflowImprovementsDrawer } from "@/components/editor/WorkflowImprovementsDrawer";
@@ -164,6 +167,11 @@ function Editor() {
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
   const [foldedAt, setFoldedAt] = useState<Record<string, XY>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // The step pointed at, on the canvas or in the outline: its edges stand out.
+  const [hoverId, setHoverId] = useState<string | null>(null);
+  // The left panel: blocks to add, or the outline of what is there. A workflow
+  // that has steps opens on its outline; a new one on the blocks.
+  const [leftTab, setLeftTab] = useState<"blocks" | "outline">("blocks");
   // The right-hand panels (node inspector, description, UI block,
   // improvements) are mutually exclusive — only one drawer is ever open.
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -188,6 +196,7 @@ function Editor() {
     setEdges(g.edges);
     setFolded(fold);
     setFoldedAt(laid.folded);
+    setLeftTab(wf.nodes.length > 0 ? "outline" : "blocks");
     setMeta({
       name: wf.name,
       description: wf.description,
@@ -550,6 +559,42 @@ function Editor() {
   );
   const groupNames = useMemo(() => [...groupsOf(nodes).keys()], [nodes]);
 
+  // The edges of the step pointed at stand out, or of the selected step when
+  // nothing is. A step inside a folded group is drawn as the group's.
+  const shownEdges = useMemo(() => {
+    const id = hoverId ?? selectedId;
+    const group = nodes.find((n) => n.id === id)?.data.node.group;
+    return highlightEdges(
+      shown.edges,
+      id && group && folded.has(group) ? foldedId(group) : id,
+    );
+  }, [shown.edges, hoverId, selectedId, nodes, folded]);
+
+  // The steps as the outline lists them, each with what it depends on.
+  const outlineSteps = useMemo(
+    () => fromGraph(nodes, edges, { name: "" }).nodes,
+    [nodes, edges],
+  );
+
+  // From the outline: select a step and bring it into view, unfolding its
+  // group first if that is where it is.
+  const goToStep = useCallback(
+    (id: string) => {
+      const group = nodes.find((n) => n.id === id)?.data.node.group;
+      if (group && folded.has(group)) {
+        const fold = new Set(folded);
+        fold.delete(group);
+        arrange(nodes, fold);
+      }
+      setSettingsOpen(false);
+      setDescriptionOpen(false);
+      setImprovementsOpen(false);
+      setSelectedId(id);
+      show([id]);
+    },
+    [arrange, folded, nodes, show],
+  );
+
   // A group's box and its folded step are drawn from the steps, so a change to
   // one is not a change to the workflow. Dragging a folded step moves it.
   const onNodesChangeWithGroups = useCallback(
@@ -905,13 +950,41 @@ function Editor() {
           </div>
         )}
         <div className="flex min-h-0 flex-1">
-          <Palette
-            kinds={catalog.data?.node_kinds ?? []}
-            prebuilt={catalog.data?.prebuilt_steps ?? []}
-            saved={catalog.data?.saved_steps ?? []}
-            onAdd={(k) => addNode(k)}
-            onAddPrebuilt={(s) => addPrebuiltNode(s)}
-          />
+          <div className="flex w-60 flex-none flex-col border-r border-border bg-card">
+            <Tabs
+              value={leftTab}
+              onValueChange={(v) => setLeftTab(v as "blocks" | "outline")}
+              className="flex-none border-b border-border p-2"
+            >
+              <TabsList className="w-full">
+                <TabsTrigger value="outline">
+                  Outline
+                  <span className="text-xs tabular-nums text-muted-foreground">
+                    {nodes.length}
+                  </span>
+                </TabsTrigger>
+                <TabsTrigger value="blocks">Blocks</TabsTrigger>
+              </TabsList>
+            </Tabs>
+            {leftTab === "outline" ? (
+              <Outline
+                nodes={outlineSteps}
+                folded={folded}
+                selectedId={selectedId}
+                onGo={goToStep}
+                onHover={setHoverId}
+                onToggleGroup={toggleGroup}
+              />
+            ) : (
+              <Palette
+                kinds={catalog.data?.node_kinds ?? []}
+                prebuilt={catalog.data?.prebuilt_steps ?? []}
+                saved={catalog.data?.saved_steps ?? []}
+                onAdd={(k) => addNode(k)}
+                onAddPrebuilt={(s) => addPrebuiltNode(s)}
+              />
+            )}
+          </div>
           <div
             className="min-w-0 flex-1"
             onDrop={onDrop}
@@ -920,7 +993,7 @@ function Editor() {
             <EditorActionsContext.Provider value={actions}>
               <ReactFlow
                 nodes={shown.nodes}
-                edges={shown.edges}
+                edges={shownEdges}
                 nodeTypes={nodeTypes}
                 onNodesChange={onNodesChangeWithGroups}
                 onEdgesChange={onEdgesChangeWithRoutes}
@@ -934,6 +1007,10 @@ function Editor() {
                   setSettingsOpen(false);
                   setSelectedId(n.id);
                 }}
+                onNodeMouseEnter={(_e, n) => {
+                  if (n.type !== "groupBox") setHoverId(n.id);
+                }}
+                onNodeMouseLeave={() => setHoverId(null)}
                 onPaneClick={() => setSelectedId(null)}
                 fitView
                 colorMode={resolved}

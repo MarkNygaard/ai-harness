@@ -75,8 +75,8 @@ export function Palette({
     return null;
   };
   return (
-    <div className="flex w-60 flex-none flex-col border-r border-border bg-card">
-      <div className="flex flex-col gap-1.5 overflow-auto p-2">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-col gap-1.5 overflow-auto p-2">
         <div className="px-2 py-1 text-sm font-semibold">Building blocks</div>
         {kinds.map((k) => {
           const Icon = ICON[k.kind] ?? Bot;
