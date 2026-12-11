@@ -29,9 +29,23 @@ The issue's lifecycle is in the workflow itself, as
 
 - The issue moves to In Progress before any tokens are spent.
 - The run comments when it picks the issue up, and again with a short plan.
-- If validation fails, it says why on the issue.
-- The issue moves to In Review once the pull request is open.
+- If validation fails, it says why on the issue, and the work so far is
+  pushed to the run's branch so it outlives the run.
+- The issue moves to In Review once the pull request has been reviewed and has
+  passed the final gate, not when it opens.
 - A closing comment links the PR.
+- If a step fails, a comment names the step, the likely cause (out of credits,
+  rate-limited, out of time) and whether a pull request was opened. The issue
+  stays where it is.
+
+A few rules are enforced by steps rather than asked of an agent. A repository
+the implementation didn't change is put back as it was before any pull request
+opens, so a step that wandered into a sibling repository can't ship a pull
+request there. Each pull request gets the issue's identifier at the end of its
+title and a `Closes <ID>` line in its body (`Refs <ID>` for a piece of an
+epic), so Linear links them. If your team's GitHub settings in Linear move an
+issue when its pull request opens, turn that off, or the issue reaches In
+Review before the review has run.
 
 Claude explores and plans: a cheap read-only `explore` pass feeds a
 `create-plan` pass on a stronger model. Kimi implements, validates and reviews
@@ -68,7 +82,8 @@ one of four ways:
 
 A piece that fails its grade twice stops. Its pull request stays open, and it
 moves to In Review for a person to look at. So does a piece GitHub won't
-merge, and the epic gets a comment with GitHub's reason. A piece's pull request
+merge, and the epic gets a comment with GitHub's reason, and so does a piece
+whose run fails before its grade passes. A piece's pull request
 always targets the epic branch, whatever the repository's own docs name as the
 base. One Todo trigger runs the whole
 thing; see [Linear epics](/docs/setup/linear-epics).
@@ -156,14 +171,24 @@ It checks the PR's review before anything else:
 - **No approved review yet** (a review is still required, or changes were
   requested): nothing is merged and the run does not fail. The issue moves back
   to In Review, with a comment saying why.
-- **Approved, or the repository requires no review:** the PR is brought up to
-  date, conflicts are resolved if there are any, CI is waited on, and the PR is
-  squash-merged. The issue then moves to Done.
+- **Approved, or the repository requires no review:** conflicts are resolved
+  if there are any, and the `land` step merges. The issue then moves to Done.
 
-If GitHub refuses the merge for another reason, such as a red check, the run
-says so on the issue and ends cancelled, leaving the issue where it is. The
-review check is a [route node](/docs/workflows/authoring#node-bodies), so the
-decision is a rule rather than a model's judgement. Project rules about merge
+`land` is a script, not an agent, so what it checks is what happens. In up to
+three rounds it brings the branch up to date, checks the review again (bringing
+a branch up to date can dismiss an approval), waits for the checks on the head
+commit, and squash-merges that exact commit. An approval from
+`github-actions[bot]` doesn't count, since any branch's workflow can give one.
+If the branch or its base moved while the checks ran, it goes round again
+rather than merge something CI never saw. A repository with no checks at all is
+merged.
+
+An approval that went away sends the issue back to In Review with the reason.
+A red check, or rounds that ran out, is reported on the issue and the run ends
+cancelled, leaving the issue where it is. A step that fails outright is
+explained on the issue, as in `task`. The review check is a
+[route node](/docs/workflows/authoring#node-bodies), so the decision is a rule
+rather than a model's judgement. Project rules about merge
 strategy and verification live in the project's `CLAUDE.md` / `AGENTS.md` and
 are loaded into every agent's context automatically. Rename `In Review` and
 `Done` in a fork if your board uses other names.

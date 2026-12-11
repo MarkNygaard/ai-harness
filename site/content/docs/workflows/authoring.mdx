@@ -544,6 +544,16 @@ The label has to exist on the issue's team. A Linear trigger already won't
 start an issue twice while it stays in its status, so the label is for people —
 a filter for "what needs a look" — not a gate.
 
+To say *which* step failed and why, read them with
+[`harness failures`](/docs/operating/cli#harness-failures) in a `bash` step and
+pass its output on; the bundled `task` workflow does this in its
+`explain-failure` and `report-failure` steps.
+
+`one_failed` looks all the way up, and that includes failures this step was
+never meant to handle. A step that reports "GitHub refused the merge" after
+`merge` should also say `when:` the merge was attempted, or a failure much
+earlier in the run fires it too, with the wrong explanation.
+
 ## Variables
 
 Substituted in `prompt`, `bash`, `script`, `when`, and resolved-`command` text.

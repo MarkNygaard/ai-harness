@@ -7,8 +7,20 @@ description: |
   The issue's lifecycle lives in the graph instead of the binding's status map.
   `start` moves the issue to In Progress before any tokens are spent, `ack` and
   `post-plan` comment on it, `report-invalid` explains a failed validation, and
-  `in-review` moves it to In Review once the PR is open. `linear-summary` writes
-  the closing comment (`linear_comment: true`).
+  `in-review` moves it to In Review once the PR has been reviewed and passed
+  the final gate. `linear-summary` writes the closing comment
+  (`linear_comment: true`). When a step fails, `report-failure` says on the
+  issue which step it was, the likely cause and whether a PR was opened; the
+  issue stays where it is.
+
+  Some rules are enforced by steps instead of being asked of an agent:
+  `guard-scope` reverts any repo the implementation did not change, so no PR
+  opens for a repo nobody asked to touch; `preserve-on-invalid` pushes the work
+  to the run's branch when validation fails, so it outlives the worktree; and
+  `link-pr` puts the issue's identifier in each PR's title and a `Closes` line
+  (`Refs` for a piece of an epic) in its body, so Linear links them. If your
+  team's GitHub settings in Linear move an issue when its PR opens, turn that
+  off, or the issue reaches In Review before the review has run.
 
   Sonnet explores, Opus plans, Haiku summarises the plan for the issue, Kimi
   implements, validates and self-reviews, and a final build gate runs last. No
@@ -53,12 +65,14 @@ model: kimi-code/kimi-for-coding
 handles_epics: true
 nodes:
   - id: start
+    group: Intake
     category: linear
     linear:
       move_state: In Progress
 
   # ── What is this issue: a task, an epic, or a piece of one ──────────────
   - id: classify
+    group: Intake
     category: setup
     timeout: 120000
     bash: |
@@ -118,6 +132,7 @@ nodes:
         '{mode: "piece", parent: $parent, identifier: $ident, epic_ident: $epic}'
 
   - id: kind
+    group: Intake
     category: setup
     depends_on: [classify]
     route:
@@ -182,6 +197,7 @@ nodes:
       cat "$note"
 
   - id: nothing-to-start
+    group: Intake
     category: setup
     depends_on: [kind]
     when: "$kind.output.route == 'skip'"
@@ -189,6 +205,7 @@ nodes:
 
   # ── A task or a piece: build it ──────────────────────────────────────────
   - id: ack
+    group: Intake
     category: linear
     depends_on: [start, kind]
     when: "$kind.output.route == 'task' || $kind.output.route == 'piece'"
@@ -196,6 +213,7 @@ nodes:
       comment: Picked up **$TASK_TITLE**. Exploring the codebase and writing a plan; I will post it here before implementing.
 
   - id: explore
+    group: Planning
     category: planning
     artifact: exploration.md
     provider: claude
@@ -240,6 +258,7 @@ nodes:
       Output a one-line confirmation and: <promise>EXPLORE-DONE</promise>
 
   - id: create-plan
+    group: Planning
     category: planning
     artifact: plan.md
     provider: claude
@@ -322,6 +341,7 @@ nodes:
       <promise>PLAN-DONE</promise>
 
   - id: plan-brief
+    group: Planning
     category: planning
     depends_on: [create-plan]
     provider: claude
@@ -339,6 +359,7 @@ nodes:
       closing remarks.
 
   - id: post-plan
+    group: Planning
     category: linear
     depends_on: [plan-brief]
     linear:
@@ -350,6 +371,7 @@ nodes:
         Implementing now.
 
   - id: install-deps
+    group: Build
     category: setup
     depends_on: [post-plan]
     timeout: 600000
@@ -446,6 +468,7 @@ nodes:
       exit $rc
 
   - id: implement-tasks
+    group: Build
     category: implementation
     command: implement-tasks
     depends_on: [install-deps]
@@ -453,10 +476,64 @@ nodes:
     model: kimi-code/kimi-for-coding
     context: fresh
 
+  # What the implementation changed, per repo, computed once and written down
+  # for `guard-scope`. Each repo is diffed against its own base, and
+  # uncommitted work counts: `implement-tasks` leaves its work uncommitted
+  # (`finalize-pr` commits), so a committed-only diff would call the repo the
+  # run just edited untouched.
+  - id: scope
+    group: Build
+    category: setup
+    depends_on: [implement-tasks]
+    timeout: 120000
+    bash: |
+      set -uo pipefail
+      out="$ARTIFACTS_DIR/scope.json"
+      rows="$ARTIFACTS_DIR/.scope-rows"
+      mkdir -p "$ARTIFACTS_DIR"
+      : > "$rows"
+      if [ -n "${HARNESS_REPOS:-}" ]; then
+        echo "$HARNESS_REPOS" | jq -c '.[] | {folder: .folder, base: .base_branch}' > "$rows"
+      else
+        jq -n -c --arg base "$BASE_BRANCH" '{folder: ".", base: $base}' > "$rows"
+      fi
+      : > "$out.tmp"
+      while IFS= read -r row; do
+        [ -n "$row" ] || continue
+        folder=$(printf '%s' "$row" | jq -r .folder)
+        base=$(printf '%s' "$row" | jq -r .base)
+        if ! git -C "$folder" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+          echo "[$folder] not a git checkout — skipping" >&2
+          continue
+        fi
+        git -C "$folder" fetch --quiet origin "$base" 2>/dev/null || true
+        # An unresolvable base makes the diff empty, which reads as "this repo
+        # is out of scope", and the guard reverts out-of-scope repos. A missing
+        # base is a broken run, not an empty one, so say so and stop.
+        if ! git -C "$folder" rev-parse --verify --quiet "origin/$base" >/dev/null; then
+          echo "ERROR: [$folder] has no origin/$base — every scope decision for" \
+               "this repo would be wrong, and out-of-scope work gets reverted." >&2
+          exit 1
+        fi
+        committed=$(git -C "$folder" diff --name-only "origin/$base...HEAD" 2>/dev/null || true)
+        tracked=$(git -C "$folder" diff --name-only HEAD 2>/dev/null || true)
+        untracked=$(git -C "$folder" ls-files --others --exclude-standard 2>/dev/null || true)
+        files=$(printf '%s\n%s\n%s\n' "$committed" "$tracked" "$untracked")
+        head=$(git -C "$folder" rev-parse HEAD 2>/dev/null || true)
+        printf '%s\n' "$files" | jq -R -s -c \
+          --arg folder "$folder" --arg base "$base" --arg head "$head" \
+          '{folder: $folder, base: $base, head: $head,
+            files: (split("\n") | map(select(length > 0)) | unique)}' >> "$out.tmp"
+      done < "$rows"
+      jq -s '.' "$out.tmp" > "$out" || { echo "could not write $out" >&2; exit 1; }
+      rm -f "$out.tmp" "$rows"
+      jq -r '.[] | "\(.folder): \(.files | length) changed file(s) vs origin/\(.base)"' "$out"
+
   - id: validate
+    group: Validate
     category: validation
     command: validate
-    depends_on: [implement-tasks]
+    depends_on: [scope]
     provider: pi
     model: kimi-code/kimi-for-coding
     context: fresh
@@ -467,15 +544,126 @@ nodes:
         summary: { type: string }
       required: [passed]
 
-  - id: report-invalid
-    category: linear
+  # Validation failed, so no pull request opens, and the work exists only in
+  # this worktree, which goes when the run does. Push a snapshot of it to the
+  # run's own branch, so a person can look at it or carry on from it. The
+  # snapshot is made with git plumbing (a temporary index, `write-tree`,
+  # `commit-tree`): the worktree is left as it is, and no commit hook runs,
+  # because nobody is asked to accept this commit. It is unvalidated work,
+  # kept for inspection, on a branch no pull request points at.
+  - id: preserve-on-invalid
+    group: Validate
+    category: validation
     depends_on: [validate]
+    when: "$validate.output.passed != 'true'"
+    timeout: 300000
+    bash: |
+      set -uo pipefail
+      scope="$ARTIFACTS_DIR/scope.json"
+      if [ -f "$scope" ]; then
+        folders=$(jq -r '.[] | select(.files | length > 0) | .folder' "$scope")
+      elif [ -n "${HARNESS_REPOS:-}" ]; then
+        folders=$(echo "$HARNESS_REPOS" | jq -r '.[].folder')
+      else
+        folders="."
+      fi
+      while IFS= read -r folder; do
+        [ -n "$folder" ] || continue
+        git -C "$folder" rev-parse --is-inside-work-tree >/dev/null 2>&1 || continue
+        branch=$(git -C "$folder" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+        # Only ever this run's own branch. Pushing unvalidated work to a
+        # shared branch is worse than losing it.
+        case "$branch" in
+          run/*) ;;
+          *) echo "[$folder] on '$branch', not this run's branch — not kept" >&2; continue ;;
+        esac
+        idx=$(mktemp)
+        tree=""
+        if GIT_INDEX_FILE="$idx" git -C "$folder" read-tree HEAD \
+          && GIT_INDEX_FILE="$idx" git -C "$folder" add -A; then
+          tree=$(GIT_INDEX_FILE="$idx" git -C "$folder" write-tree 2>/dev/null || true)
+        fi
+        rm -f "$idx"
+        [ -n "$tree" ] || { echo "[$folder] could not take a snapshot" >&2; continue; }
+        snap=$(git -C "$folder" rev-parse HEAD)
+        if [ "$tree" != "$(git -C "$folder" rev-parse 'HEAD^{tree}')" ]; then
+          snap=$(git -C "$folder" commit-tree "$tree" -p HEAD \
+            -m "wip: unvalidated work from run $WORKFLOW_ID" 2>/dev/null || true)
+          [ -n "$snap" ] || { echo "[$folder] could not commit the snapshot" >&2; continue; }
+        fi
+        if git -C "$folder" push --quiet origin "$snap:refs/heads/$branch" 2>/dev/null; then
+          if [ "$folder" = "." ]; then
+            echo "The work so far is kept, unvalidated, on the branch \`$branch\`."
+          else
+            echo "The work so far in \`$folder\` is kept, unvalidated, on the branch \`$branch\`."
+          fi
+        else
+          echo "[$folder] could not push $branch — the work exists only in the worktree" >&2
+        fi
+      done <<< "$folders"
+      exit 0
+
+  - id: report-invalid
+    group: Validate
+    category: linear
+    depends_on: [preserve-on-invalid]
     when: "$validate.output.passed != 'true'"
     linear:
       comment: |-
         Validation did not pass, so no pull request was opened.
 
         $validate.output.summary
+
+        $preserve-on-invalid.output
+
+  # A repo the implementation did not change must still be unchanged when the
+  # pull requests open: `finalize-pr` opens one for every repo with changes,
+  # so a step that wandered into a sibling repo (validate "fixing" lint there,
+  # say) would otherwise ship a pull request nobody asked for. Reverting is
+  # safe by construction: `scope` counts committed, staged, unstaged and
+  # untracked changes, so an empty set means the repo holds nothing of the
+  # implementation.
+  - id: guard-scope
+    group: Validate
+    category: validation
+    depends_on: [validate]
+    timeout: 120000
+    bash: |
+      set -uo pipefail
+      scope="$ARTIFACTS_DIR/scope.json"
+      [ -f "$scope" ] || { echo "no scope.json — nothing to guard"; exit 0; }
+      # Every repo empty: either the implementation produced nothing, or the
+      # scope is wrong. Reverting on a wrong scope destroys the work instead of
+      # protecting it, and there is nothing to open a pull request for in the
+      # other case, so stop here either way.
+      total=$(jq 'length' "$scope")
+      empty=$(jq '[.[] | select(.files | length == 0)] | length' "$scope")
+      if [ "$total" -gt 0 ] && [ "$empty" -eq "$total" ]; then
+        echo "ERROR: the implementation changed nothing in any of this run's" \
+             "$total repo(s), so there is no pull request to open. Nothing" \
+             "was reverted." >&2
+        exit 1
+      fi
+      reverted=0
+      while IFS= read -r row; do
+        [ -n "$row" ] || continue
+        folder=$(printf '%s' "$row" | jq -r .folder)
+        head=$(printf '%s' "$row" | jq -r .head)
+        [ -n "$head" ] || continue
+        git -C "$folder" rev-parse --is-inside-work-tree >/dev/null 2>&1 || continue
+        now=$(git -C "$folder" rev-parse HEAD 2>/dev/null || true)
+        dirty=$(git -C "$folder" status --porcelain 2>/dev/null)
+        if [ "$now" = "$head" ] && [ -z "$dirty" ]; then
+          continue
+        fi
+        echo "!! $folder was not in this run's scope but has changes — reverting to $head" >&2
+        git -C "$folder" log --oneline "$head..HEAD" 2>/dev/null | sed 's/^/     dropped: /' >&2
+        # No -x: ignored files (installed dependencies, build caches) stay.
+        git -C "$folder" reset --hard "$head" >/dev/null 2>&1 || true
+        git -C "$folder" clean -fd >/dev/null 2>&1 || true
+        reverted=$((reverted + 1))
+      done < <(jq -c '.[] | select(.files | length == 0)' "$scope")
+      echo "guard-scope: $reverted out-of-scope repo(s) reverted"
 
   # `all_done`, so a Linear comment that fails can't stop the cancel. Which
   # means it also runs when `validate` never did (an earlier step failed and
@@ -484,6 +672,7 @@ nodes:
   # was never given. A validate that ran always says something, even when its
   # verdict can't be read, so empty output is the tell.
   - id: abort-on-invalid
+    group: Validate
     category: validation
     depends_on: [report-invalid]
     trigger_rule: all_done
@@ -491,8 +680,9 @@ nodes:
     cancel: "refusing to open a PR — validation did not return a pass. An empty summary below means its verdict could not be read, rather than a check having failed. $validate.output.summary"
 
   - id: record-verified-head
+    group: Validate
     category: validation
-    depends_on: [validate]
+    depends_on: [guard-scope]
     bash: |
       set -uo pipefail
       OUT="$ARTIFACTS_DIR/.verified-heads"
@@ -513,6 +703,7 @@ nodes:
       cat "$OUT"
 
   - id: finalize-pr
+    group: Pull request
     category: delivery
     command: finalize-pr
     depends_on: [record-verified-head]
@@ -522,6 +713,7 @@ nodes:
     context: fresh
 
   - id: verify-pr-base
+    group: Pull request
     category: delivery
     depends_on: [finalize-pr]
     bash: |
@@ -573,18 +765,88 @@ nodes:
         check_pr_base "." "$BASE_BRANCH"
       fi
 
-  # A task goes to review once its PR is open. A piece doesn't: its PR is
-  # into the epic branch, and its grade below is the review.
-  - id: in-review
-    category: linear
+  # Link each pull request to the Linear issue by writing what Linear matches
+  # on, rather than asking an agent to: the identifier at the end of the
+  # title, and a `Closes <id>` line in the body. A piece of an epic gets
+  # `Refs <id>` instead: it merges into the epic's branch, and the epic's own
+  # pull request is the one that finishes the feature. The run's branch,
+  # `run/<id>`, carries no identifier, so without this nothing links them.
+  # Never fails the run: a pull request that could not be linked is still one.
+  - id: link-pr
+    group: Pull request
+    category: delivery
     depends_on: [verify-pr-base]
-    when: "$kind.output.route == 'task'"
-    linear:
-      move_state: In Review
+    timeout: 180000
+    bash: |
+      set -uo pipefail
+      list="$ARTIFACTS_DIR/.pr-list"
+      [ -s "$list" ] || { echo "no pull request recorded — nothing to link"; exit 0; }
+      ident=""
+      if [ -s "$ARTIFACTS_DIR/issue.json" ]; then
+        ident=$(jq -r '.identifier // empty' "$ARTIFACTS_DIR/issue.json" 2>/dev/null || true)
+      fi
+      if [ -z "$ident" ] && [ -n "${ISSUE_ID:-}" ]; then
+        ident=$(harness linear issue --issue "$ISSUE_ID" 2>/dev/null | jq -r '.identifier // empty' || true)
+      fi
+      [ -n "$ident" ] || { echo "no Linear issue — nothing to link"; exit 0; }
+      if [ "$kind.output.route" = "piece" ]; then kw="Refs"; else kw="Closes"; fi
+      closing="^(close[sd]?|fix(e[sd])?|resolve[sd]?) $ident([^0-9]|\$)"
+      refs="^refs $ident([^0-9]|\$)"
+      in_title="(^|[^A-Za-z0-9-])$ident([^0-9]|\$)"
+      while IFS= read -r row; do
+        [ -n "$row" ] || continue
+        url=$(printf '%s' "$row" | jq -r '.url // empty')
+        number=$(printf '%s' "$row" | jq -r '.number // empty')
+        [ -n "$url" ] && [ -n "$number" ] || continue
+        # OWNER/REPO from the URL: `gh api` works from any folder, and a
+        # multi-repo workspace root is not a repo.
+        slug=$(printf '%s' "$url" | sed -E 's#^https?://[^/]+/([^/]+/[^/]+)/pull/.*#\1#')
+        api="repos/$slug/pulls/$number"
+        title=$(gh api "$api" --jq .title 2>/dev/null || true)
+        if [ -z "$title" ]; then
+          echo "!! $url — could not read the pull request" >&2
+          continue
+        fi
+        if ! printf '%s' "$title" | grep -qE "$in_title"; then
+          if gh api -X PATCH "$api" -f title="$title ($ident)" >/dev/null 2>&1; then
+            echo "$url — title now ends with ($ident)"
+          else
+            echo "!! $url — could not add ($ident) to the title" >&2
+          fi
+        fi
+        body=$(gh api "$api" --jq '.body // ""' 2>/dev/null || true)
+        new="$ARTIFACTS_DIR/pr-body-$number.md"
+        if [ "$kw" = "Closes" ]; then
+          if printf '%s\n' "$body" | grep -qiE "$closing"; then
+            new=""
+          elif printf '%s\n' "$body" | grep -qiE "$refs"; then
+            printf '%s\n' "$body" | sed -E "s/^refs $ident([^0-9]|\$)/Closes $ident\1/I" > "$new"
+          else
+            printf 'Closes %s\n\n%s\n' "$ident" "$body" > "$new"
+          fi
+        else
+          if printf '%s\n' "$body" | grep -qiE "$closing"; then
+            printf '%s\n' "$body" | sed -E "s/^(close[sd]?|fix(e[sd])?|resolve[sd]?) $ident([^0-9]|\$)/Refs $ident\3/I" > "$new"
+          elif printf '%s\n' "$body" | grep -qiE "$refs"; then
+            new=""
+          else
+            printf 'Refs %s\n\n%s\n' "$ident" "$body" > "$new"
+          fi
+        fi
+        if [ -z "$new" ]; then
+          echo "$url — body already says $kw $ident"
+        elif gh api -X PATCH "$api" -F body=@"$new" >/dev/null 2>&1; then
+          echo "$url — body now says $kw $ident"
+        else
+          echo "!! $url — could not write $kw $ident into the body" >&2
+        fi
+      done < <(jq -c 'if type == "array" then .[] else . end' "$list")
+      exit 0
 
   - id: pi-review-fix-loop
+    group: Review
     category: validation
-    depends_on: [verify-pr-base]
+    depends_on: [link-pr]
     loop:
       provider: pi
       model: kimi-code/kimi-for-coding
@@ -692,6 +954,7 @@ nodes:
         Emitting it on a clean PR is the goal.
 
   - id: final-verify-loop
+    group: Review
     category: validation
     depends_on: [pi-review-fix-loop]
     loop:
@@ -793,7 +1056,20 @@ nodes:
         signal. The run will fail — that is the correct outcome: the branch
         HEAD is broken and a human needs to look. Summarize what's still red.
 
+  # A task goes to review once its own review and the final gate have passed,
+  # not when its pull request opens: a person picking it up from In Review
+  # should get the reviewed branch. A piece doesn't go at all: its PR is into
+  # the epic branch, and its grade below is the review.
+  - id: in-review
+    group: Hand-off
+    category: linear
+    depends_on: [final-verify-loop]
+    when: "$kind.output.route == 'task'"
+    linear:
+      move_state: In Review
+
   - id: linear-summary
+    group: Hand-off
     category: delivery
     depends_on: [final-verify-loop]
     provider: claude
@@ -824,6 +1100,7 @@ nodes:
   # context. A piece passing something broken costs more than one wasted
   # round, because the next piece is written against this one having worked.
   - id: grade
+    group: Piece grading
     category: validation
     provider: claude
     model: opus
@@ -867,6 +1144,7 @@ nodes:
       required: [passed, summary]
 
   - id: verdict
+    group: Piece grading
     category: validation
     depends_on: [grade]
     route:
@@ -878,6 +1156,7 @@ nodes:
 
   # One round of fixes, then a second grade with fresh eyes.
   - id: fix-shortfall
+    group: Piece grading
     category: implementation
     provider: pi
     model: kimi-code/kimi-for-coding
@@ -897,6 +1176,7 @@ nodes:
       database migrations.
 
   - id: regrade
+    group: Piece grading
     category: validation
     provider: claude
     model: opus
@@ -916,6 +1196,7 @@ nodes:
       required: [passed, summary]
 
   - id: reverdict
+    group: Piece grading
     category: validation
     depends_on: [regrade]
     route:
@@ -929,6 +1210,7 @@ nodes:
   # No human approval -- the epic branch takes none; the grade is the gate, and
   # the whole feature is reviewed once, as the epic's own PR.
   - id: merge-piece
+    group: Piece merge
     category: delivery
     depends_on: [verdict, reverdict]
     trigger_rule: none_failed_min_one_success
@@ -959,17 +1241,23 @@ nodes:
   # GitHub refused the merge: a rule on the epic branch, a conflict, a failing
   # check. Stop where a person sees it, as a stuck piece does, rather than
   # leave the piece In Progress and the epic waiting with nothing said.
+  # `one_failed` looks all the way up, so without the `when:` these would also
+  # fire for a piece whose build failed, and tell the epic it passed its grade.
   - id: merge-refused
+    group: Piece merge
     category: linear
     depends_on: [merge-piece]
     trigger_rule: one_failed
+    when: "$verdict.output.route == 'pass' || $reverdict.output.route == 'pass'"
     linear:
       move_state: In Review
 
   - id: report-merge-refused
+    group: Piece merge
     category: delivery
     depends_on: [merge-piece]
     trigger_rule: one_failed
+    when: "$verdict.output.route == 'pass' || $reverdict.output.route == 'pass'"
     bash: |
       set -uo pipefail
       parent="$classify.output.parent"
@@ -988,12 +1276,14 @@ nodes:
       cat "$note"
 
   - id: piece-done
+    group: Piece merge
     category: linear
     depends_on: [merge-piece]
     linear:
       move_state: Done
 
   - id: advance
+    group: Piece merge
     category: delivery
     depends_on: [piece-done]
     timeout: 300000
@@ -1092,6 +1382,7 @@ nodes:
 
   # Failed twice: stop, and hand the piece to a person. Its PR stays open.
   - id: piece-stuck
+    group: Piece merge
     category: linear
     depends_on: [reverdict]
     when: "$reverdict.output.route == 'stuck'"
@@ -1099,6 +1390,7 @@ nodes:
       move_state: In Review
 
   - id: report-stuck
+    group: Piece merge
     category: delivery
     depends_on: [piece-stuck]
     trigger_rule: all_done
@@ -1122,6 +1414,113 @@ nodes:
       harness linear comment --issue "$ISSUE_ID" --body-file "$note" || true
       blocked="${EPIC_BLOCKED_STATE:-}"
       if [ -n "$blocked" ]; then
+        harness linear move-state --issue "$parent" --state "$blocked" \
+          || echo "could not move the epic to $blocked" >&2
+      fi
+      cat "$note"
+
+  # ── Something failed: say what on the issue ─────────────────────────────
+  #
+  # A step after a failed one is skipped, so nothing else in this workflow
+  # would tell the issue. `one_failed` looks all the way up: these run when
+  # any step before the end of the build, the grades or the epic's start
+  # failed. A refused merge and a stuck piece report themselves above.
+  - id: explain-failure
+    group: Failure reports
+    category: delivery
+    depends_on: [final-verify-loop, regrade, epic-start]
+    trigger_rule: one_failed
+    timeout: 60000
+    bash: |
+      set -uo pipefail
+      # Never fails itself: a report that can't say everything still says
+      # the run stopped.
+      mkdir -p "$ARTIFACTS_DIR"
+      out="$ARTIFACTS_DIR/failure.md"
+      read_failed() {
+        harness failures 2>>"$ARTIFACTS_DIR/failures.err" | jq -c '.failed // []' 2>/dev/null
+      }
+      failed=$(read_failed)
+      # A step is recorded a moment after it finishes, and the steps skipped
+      # behind it take no time at all, so give the record a moment.
+      if [ "$(printf '%s' "${failed:-[]}" | jq 'length' 2>/dev/null || echo 0)" -eq 0 ]; then
+        sleep 5
+        failed=$(read_failed)
+      fi
+      [ -n "$failed" ] || failed='[]'
+      count=$(printf '%s' "$failed" | jq 'length' 2>/dev/null || echo 0)
+      {
+        if [ "$count" -eq 0 ]; then
+          echo "I could not read which step failed."
+        else
+          steps=$(printf '%s' "$failed" | jq -r 'map("`" + .node + "`") | join(", ")')
+          echo "**Failed step:** $steps"
+          cause=$(printf '%s' "$failed" | jq -r '.[0].cause // empty')
+          [ -z "$cause" ] || echo "**Why:** $cause"
+          detail=$(printf '%s' "$failed" | jq -r '.[0] | [(.note // ""), .tail] | map(select(. != "")) | join("\n")')
+          if [ -n "$detail" ]; then
+            echo
+            echo '```'
+            printf '%s\n' "$detail" | sed 's/```/` ` `/g'
+            echo '```'
+          fi
+        fi
+        echo
+        prs=$(jq -r '.[].url // empty' "$ARTIFACTS_DIR/.pr-list" 2>/dev/null | paste -sd ' ' -)
+        if [ -n "$prs" ]; then
+          echo "**Pull request:** $prs was opened before the failure and is left as it is."
+        else
+          echo "**Pull request:** none was opened."
+        fi
+        [ -z "${HARNESS_RUN_URL:-}" ] || echo "**Run:** ${HARNESS_RUN_URL%/}/runs/$WORKFLOW_ID"
+      } > "$out"
+      cat "$out"
+      exit 0
+
+  - id: report-failure
+    group: Failure reports
+    category: linear
+    depends_on: [explain-failure]
+    linear:
+      comment: |-
+        This run stopped before it finished, so the work is not done.
+
+        $explain-failure.output
+
+        To try again, move the issue back to the status that starts a run.
+
+  # A piece that failed before its grade passed: hand it to a person, as a
+  # stuck piece is, and tell the epic, which otherwise waits with nothing said.
+  - id: piece-failed
+    group: Failure reports
+    category: linear
+    depends_on: [explain-failure]
+    when: "$kind.output.route == 'piece'"
+    linear:
+      move_state: In Review
+
+  - id: report-piece-failed
+    group: Failure reports
+    category: delivery
+    depends_on: [piece-failed]
+    trigger_rule: all_done
+    when: "$kind.output.route == 'piece'"
+    timeout: 120000
+    bash: |
+      set -uo pipefail
+      parent="$classify.output.parent"
+      note="$ARTIFACTS_DIR/note.md"
+      {
+        echo "**Stopped on $classify.output.identifier.** Its run failed before the"
+        echo "piece passed its grade, so it is in review for a person. The epic waits"
+        echo "until the piece is finished, merged into \`$BASE_BRANCH\`, and the next"
+        echo "piece is started."
+        echo
+        cat "$ARTIFACTS_DIR/failure.md" 2>/dev/null || true
+      } > "$note"
+      [ -z "$parent" ] || harness linear comment --issue "$parent" --body-file "$note" || true
+      blocked="${EPIC_BLOCKED_STATE:-}"
+      if [ -n "$blocked" ] && [ -n "$parent" ]; then
         harness linear move-state --issue "$parent" --state "$blocked" \
           || echo "could not move the epic to $blocked" >&2
       fi

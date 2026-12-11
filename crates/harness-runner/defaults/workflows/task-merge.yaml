@@ -8,13 +8,24 @@ description: |
   the `approval` route reads the answer. With no approval yet (a review still
   required, or changes requested), nothing merges and the run does not fail:
   `back-to-review` moves the issue to In Review and `explain` says why on the
-  issue. With approval, or in a repository that requires no review, the PR is
-  brought up to date, conflicts are resolved if there are any, CI is waited on,
-  and the PR is squash-merged. `done` then moves the issue to Done.
+  issue. With approval, or in a repository that requires no review,
+  conflicts are resolved if there are any, and `land` merges.
 
-  A merge that GitHub refuses for another reason (a red check, a missing
-  required check) is reported on the issue and cancels the run, leaving the
-  issue where it is for a human.
+  `land` is a script, not an agent, so what it checks is what happens. In up
+  to three rounds it brings the branch up to date with its base, checks the
+  review again (bringing a branch up to date can dismiss an approval, and an
+  approval from `github-actions[bot]` doesn't count, since any branch's
+  workflow can give one), waits for the head commit's checks, and
+  squash-merges that exact commit (`--match-head-commit`). If the branch or
+  its base moved while the checks ran, it goes round again rather than merge
+  something CI never saw. A repository with no checks at all is merged.
+  `done` then moves the issue to Done.
+
+  `outcome` reads the result. No approval that counts, or a branch that no
+  longer updates cleanly, goes back to In Review with the reason. A red check,
+  or rounds that ran out, is reported on the issue and cancels the run,
+  leaving the issue where it is for a person. A step that fails outright is
+  explained on the issue by `report-failure`.
 
   `$ARGUMENTS` names the PR as a number, a URL, or the Linear issue whose linked
   PR should be merged. Status names must exist on the issue's team. Rename
@@ -26,6 +37,7 @@ model: kimi-code/kimi-for-coding
 nodes:
   # 1. Which PR, and is it open and mergeable.
   - id: resolve-pr
+    group: Find the PR
     category: planning
     provider: claude
     model: haiku
@@ -58,6 +70,7 @@ nodes:
       required: [pr, url, state, mergeable]
 
   - id: abort-no-pr
+    group: Find the PR
     category: planning
     depends_on: [resolve-pr]
     when: "$resolve-pr.output.state != 'OPEN'"
@@ -68,6 +81,7 @@ nodes:
   #    URL: a bare number needs a git repo to say which GitHub repo it is in,
   #    and a multi-repo project's workspace root is not one.
   - id: review
+    group: Review
     category: validation
     depends_on: [resolve-pr]
     when: "$resolve-pr.output.state == 'OPEN'"
@@ -82,6 +96,7 @@ nodes:
       jq -cn --arg d "$decision" --argjson a "$approved" '{approved: $a, decision: $d}'
 
   - id: approval
+    group: Review
     category: validation
     depends_on: [review]
     route:
@@ -93,23 +108,39 @@ nodes:
           description: A review is still required, or changes were requested.
       default: back-to-review
 
-  # 3a. Not approved: not a failure, just not ready. Back to review.
+  # 3a. Not approved: not a failure, just not ready. Back to review. Either
+  #     before anything is tried (`approval`), or because `land` found the
+  #     approval gone or the branch no longer updating cleanly.
   - id: back-to-review
+    group: Back to review
     category: linear
-    depends_on: [approval]
-    when: "$approval.output.route == 'back-to-review'"
+    depends_on: [approval, outcome]
+    trigger_rule: none_failed_min_one_success
+    when: "$approval.output.route == 'back-to-review' || $outcome.output.route == 'back-to-review'"
     linear:
       move_state: In Review
 
   - id: explain
+    group: Back to review
     category: linear
     depends_on: [back-to-review]
+    when: "$approval.output.route == 'back-to-review'"
     linear:
       comment: |-
         Not merged: the pull request has no approved review yet (GitHub says `$review.output.decision`). Moved back to In Review. Move it to ready for merge again once it is approved.
 
+  - id: explain-land
+    group: Back to review
+    category: linear
+    depends_on: [back-to-review]
+    when: "$outcome.output.route == 'back-to-review'"
+    linear:
+      comment: |-
+        Not merged: $land.output.reason. Moved back to In Review. Move it to ready for merge again once that is fixed.
+
   # 3b. Approved: resolve conflicts if there are any, then merge.
   - id: resolve-conflicts
+    group: Merge
     category: implementation
     depends_on: [approval]
     when: "$approval.output.route == 'merge' && $resolve-pr.output.mergeable == 'CONFLICTING'"
@@ -142,73 +173,209 @@ nodes:
         signal and explain what is blocked — the run then fails rather than
         merging a broken branch.
 
-  - id: merge
+  # A script, so that what it checks is what happens. Prints one JSON line,
+  # {outcome, reason}: `merged`, `not-approved` (back to review) or
+  # `not-merged` (reported, run cancelled). Progress goes to stderr.
+  - id: land
+    group: Merge
     category: delivery
-    provider: claude
-    model: haiku
     depends_on: [approval, resolve-conflicts]
     trigger_rule: none_failed_min_one_success
     when: "$approval.output.route == 'merge'"
-    prompt: |
-      Merge PR #$resolve-pr.output.pr ($resolve-pr.output.url) into
-      `$resolve-pr.output.base`. Its review is already approved (or not
-      required). Name the PR by its URL in every `gh` command, as below: it
-      works from any folder, while a bare number needs to stand in its repo.
+    timeout: 2400000
+    bash: |
+      set -uo pipefail
+      url="$resolve-pr.output.url"
+      pr="$resolve-pr.output.pr"
+      base="$resolve-pr.output.base"
+      # OWNER/REPO from the URL: `gh api` works from any folder, and a
+      # multi-repo workspace root is not a repo.
+      repo=$(printf '%s' "$url" | sed -E 's#^https?://[^/]+/([^/]+/[^/]+)/pull/.*#\1#')
+      rounds=3
 
-      1. Re-check its state now:
-         `gh pr view $resolve-pr.output.url --json state,mergeable,mergeStateStatus`
-         - If it is no longer OPEN, report that and stop (already merged).
-         - If it is still CONFLICTING, do NOT merge — report the conflict.
-      2. Bring the branch up to date with its base if it's behind — branch
-         protection may require up-to-date branches, and CI should run against the
-         post-merge state. This is a no-op when the branch is already current:
-           `gh pr update-branch $resolve-pr.output.url`
-         If it reports a conflict (the base moved in a conflicting way), do NOT
-         merge — report it; a fresh conflict-resolution pass is needed.
-      3. Wait for CI to finish and PASS before merging — never merge on
-         in-progress or red checks:
-           `gh pr checks $resolve-pr.output.url --watch --fail-fast`
-         - If a check failed or was cancelled: do NOT merge. Report the failing
-           check(s) and stop.
-         - If it reports that **no checks** exist ("no checks reported"), CI may
-           simply not have registered yet after a fresh push. Wait 30 seconds
-           and run `gh pr checks $resolve-pr.output.url` again, up to 4 times.
-           If checks appear, go back to watching them. If there are still none,
-           the repository has no CI for this PR: continue and say so.
-      4. Squash-merge and delete the branch:
-           `gh pr merge $resolve-pr.output.url --squash --delete-branch`
-         If GitHub refuses, do NOT merge another way — report what it said.
-      5. Never bypass branch protection, never admin-override, never `--no-verify`,
-         and do not use `--auto`.
+      finish() { jq -cn --arg o "$1" --arg r "$2" '{outcome: $o, reason: $r}'; exit 0; }
+      pr_field() { gh pr view "$url" --json "$1" --jq ".$1" 2>/dev/null; }
 
-      Emit ONLY this JSON verdict:
-    output_format:
-      type: object
-      properties:
-        merged: { type: boolean, description: "true if merged" }
-        summary: { type: string, description: "one line: merged, or why not" }
-      required: [merged, summary]
+      # Approvals that count: each reviewer's latest decision, approvals only,
+      # and never `github-actions[bot]`, which any workflow on any branch can
+      # make approve.
+      trusted_approvals() {
+        n=$(gh api --paginate "repos/$repo/pulls/$pr/reviews" 2>/dev/null | jq -s '
+          [add[]? | select(.state != "COMMENTED" and .state != "PENDING")]
+          | group_by(.user.login) | map(last)
+          | map(select(.state == "APPROVED" and .user.login != "github-actions[bot]"))
+          | length' 2>/dev/null)
+        echo "${n:-0}"
+      }
+
+      # 0: every check on the head passed. 1: one failed. 2: the head has no
+      # checks at all after two and a half minutes, so the repo has no CI for
+      # it. Checks register a few seconds after a push, hence the wait.
+      wait_checks() {
+        for attempt in 1 2 3 4 5; do
+          count=$(gh pr checks "$url" --json name --jq length 2>/dev/null || true)
+          if [ "${count:-0}" -gt 0 ]; then
+            gh pr checks "$url" --watch --fail-fast --interval 20 >&2 && return 0
+            return 1
+          fi
+          sleep 30
+        done
+        return 2
+      }
+
+      last=""
+      for round in $(seq 1 "$rounds"); do
+        echo "Round $round of $rounds" >&2
+        [ "$(pr_field state)" = "MERGED" ] && finish merged "it was already merged"
+        [ "$(pr_field mergeable)" = "CONFLICTING" ] \
+          && finish not-approved "it has conflicts with $base that were not resolved"
+
+        if [ "$(pr_field mergeStateStatus)" = "BEHIND" ]; then
+          gh pr update-branch "$url" >&2 \
+            || finish not-approved "bringing the branch up to date with $base failed, most likely a new conflict"
+          # Lets the new head's checks register before they are waited on.
+          sleep 20
+        fi
+
+        # Asked again every round: bringing the branch up to date can dismiss
+        # an approval. No decision at all means the repo requires no review.
+        decision=$(pr_field reviewDecision || true)
+        if [ -n "$decision" ]; then
+          [ "$decision" = "APPROVED" ] || finish not-approved "GitHub says the review is $decision"
+          [ "$(trusted_approvals)" -gt 0 ] \
+            || finish not-approved "it has no approval that counts: an approval from github-actions[bot] doesn't, since any branch's workflow can give one"
+        fi
+
+        sha=$(pr_field headRefOid || true)
+        [ -n "$sha" ] || finish not-merged "GitHub did not say what the pull request's head commit is"
+        status=0
+        wait_checks || status=$?
+        [ "$status" -eq 1 ] && finish not-merged "a check failed on ${sha:0:7}"
+        [ "$status" -eq 2 ] && echo "No checks reported for ${sha:0:7}: this repository has no CI for it." >&2
+
+        if [ "$(pr_field headRefOid)" != "$sha" ]; then
+          last="the branch changed while its checks ran"
+          continue
+        fi
+        if [ "$(pr_field mergeStateStatus)" = "BEHIND" ]; then
+          last="$base moved while the checks ran"
+          continue
+        fi
+        # This exact commit, the one the checks ran on, or nothing. No admin
+        # override and no auto-merge: GitHub's rules decide.
+        if out=$(gh pr merge "$url" --squash --delete-branch --match-head-commit "$sha" 2>&1); then
+          finish merged "merged ${sha:0:7} in round $round"
+        fi
+        last="GitHub refused the merge: $(printf '%s' "$out" | head -n 1)"
+        echo "$last" >&2
+      done
+      finish not-merged "${last:-the base kept moving}, and $rounds rounds did not land it"
+
+  - id: outcome
+    group: Merge
+    category: validation
+    depends_on: [land]
+    route:
+      routes:
+        - name: merged
+          description: The PR is merged.
+          when: "$land.output.outcome == 'merged'"
+        - name: back-to-review
+          description: No approval that counts, or the branch no longer updates cleanly.
+          when: "$land.output.outcome == 'not-approved'"
+        - name: not-merged
+          description: A check failed, or the rounds ran out.
+      default: not-merged
 
   - id: done
+    group: Result
     category: linear
-    depends_on: [merge]
-    when: "$merge.output.merged == 'true'"
+    depends_on: [outcome]
+    when: "$outcome.output.route == 'merged'"
     linear:
       move_state: Done
 
-  # A merge GitHub refused for a reason other than review: say so on the issue
-  # and stop, leaving it where it is for a human or a rerun.
+  # A merge that did not happen for a reason other than review: say so on the
+  # issue and stop, leaving it where it is for a person or a rerun.
   - id: report-not-merged
+    group: Result
     category: linear
-    depends_on: [merge]
-    when: "$merge.output.merged != 'true'"
+    depends_on: [outcome]
+    when: "$outcome.output.route == 'not-merged'"
     linear:
       comment: |-
-        Not merged: $merge.output.summary
+        Not merged: $land.output.reason.
 
   - id: not-merged
+    group: Result
     category: delivery
     depends_on: [report-not-merged]
     trigger_rule: all_done
-    when: "$approval.output.route == 'merge' && $merge.output.merged != 'true'"
-    cancel: "The PR was not merged, so this issue stays where it is. See the merge step for why."
+    when: "$outcome.output != '' && $outcome.output.route == 'not-merged'"
+    cancel: "The PR was not merged, so this issue stays where it is. See the land step for why."
+
+  # ── Something failed: say what on the issue ─────────────────────────────
+  #
+  # A step after a failed one is skipped, so nothing else in this workflow
+  # would tell the issue. `one_failed` looks all the way up: these run when
+  # any step before them failed, such as conflicts that could not be
+  # resolved. A merge that was refused reports itself above.
+  - id: explain-failure
+    group: Failure reports
+    category: delivery
+    depends_on: [outcome, back-to-review]
+    trigger_rule: one_failed
+    timeout: 60000
+    bash: |
+      set -uo pipefail
+      # Never fails itself: a report that can't say everything still says
+      # the run stopped.
+      mkdir -p "$ARTIFACTS_DIR"
+      out="$ARTIFACTS_DIR/failure.md"
+      read_failed() {
+        harness failures 2>>"$ARTIFACTS_DIR/failures.err" | jq -c '.failed // []' 2>/dev/null
+      }
+      failed=$(read_failed)
+      # A step is recorded a moment after it finishes, and the steps skipped
+      # behind it take no time at all, so give the record a moment.
+      if [ "$(printf '%s' "${failed:-[]}" | jq 'length' 2>/dev/null || echo 0)" -eq 0 ]; then
+        sleep 5
+        failed=$(read_failed)
+      fi
+      [ -n "$failed" ] || failed='[]'
+      count=$(printf '%s' "$failed" | jq 'length' 2>/dev/null || echo 0)
+      {
+        if [ "$count" -eq 0 ]; then
+          echo "I could not read which step failed."
+        else
+          steps=$(printf '%s' "$failed" | jq -r 'map("`" + .node + "`") | join(", ")')
+          echo "**Failed step:** $steps"
+          cause=$(printf '%s' "$failed" | jq -r '.[0].cause // empty')
+          [ -z "$cause" ] || echo "**Why:** $cause"
+          detail=$(printf '%s' "$failed" | jq -r '.[0] | [(.note // ""), .tail] | map(select(. != "")) | join("\n")')
+          if [ -n "$detail" ]; then
+            echo
+            echo '```'
+            printf '%s\n' "$detail" | sed 's/```/` ` `/g'
+            echo '```'
+          fi
+        fi
+        echo
+        [ -z "$resolve-pr.output.url" ] || echo "**Pull request:** $resolve-pr.output.url is not merged."
+        [ -z "${HARNESS_RUN_URL:-}" ] || echo "**Run:** ${HARNESS_RUN_URL%/}/runs/$WORKFLOW_ID"
+      } > "$out"
+      cat "$out"
+      exit 0
+
+  - id: report-failure
+    group: Failure reports
+    category: linear
+    depends_on: [explain-failure]
+    linear:
+      comment: |-
+        This run stopped before it finished, so nothing was merged.
+
+        $explain-failure.output
+
+        To try again, move the issue to ready for merge again.
+
