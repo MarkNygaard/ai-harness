@@ -91,13 +91,30 @@ pub const FAMILIES: &[Family] = &[
         lane: "claude",
         rates: rates(10.0, 50.0, 1.0, 12.5),
     },
-    // GPT-6 Astra, standard tier at short context (<= 272K input). A request
-    // above that threshold prices at long-context rates; not modelled, since
-    // the id carries no context tier.
+    // GPT-6.x, standard tier at short context (<= 272K input). A request
+    // above that threshold bills 2x input and 1.5x output; not modelled, since
+    // the id carries no context tier. OpenAI publishes no cache-write rate for
+    // Sol and Luna; 1.25x input, as for Astra and the 5.6 tiers, stands in.
+    Family {
+        id: "gpt-6.3-astra",
+        lane: "gpt",
+        rates: rates(8.0, 40.0, 0.4, 10.0),
+    },
+    // GPT-6 Astra and any other gpt-6 id nothing else claims.
     Family {
         id: "gpt-6",
         lane: "gpt",
         rates: rates(10.0, 50.0, 1.0, 12.5),
+    },
+    Family {
+        id: "gpt-6-sol",
+        lane: "gpt",
+        rates: rates(2.0, 10.0, 0.1, 2.5),
+    },
+    Family {
+        id: "gpt-6-luna",
+        lane: "gpt",
+        rates: rates(0.1, 0.5, 0.01, 0.125),
     },
     // The 5.6 tiers are 25x apart end to end, so each gets its own family —
     // pricing Luna at Sol's rate would make an A/B between them meaningless.
@@ -210,13 +227,38 @@ pub const MODELS: &[Model] = &[
     // ── omp (`pi`) ──────────────────────────────────────────────────────────
     // omp rejects a bare OpenAI id — `resolve_model` mis-prefixes it to
     // `kimi-code/` — so these carry the backend prefix.
+    // The newest of each OpenAI tier first. omp 19.6.0 is the first release
+    // these are known to work with (the OMP_VERSION pin in the Dockerfile);
+    // 18.x lacks the 6.x catalog entries. GPT-6.3 Astra is still rolling out
+    // per ChatGPT plan: an account without it fails the step with a model
+    // error, and `gpt-6.2-sol` is the step down.
+    Model {
+        provider: "pi",
+        id: "openai-codex/gpt-6.3-astra",
+        family: "gpt-6.3-astra",
+        included: true,
+        min_cli: Some("19.6.0"),
+    },
+    Model {
+        provider: "pi",
+        id: "openai-codex/gpt-6.2-sol",
+        family: "gpt-6-sol",
+        included: true,
+        min_cli: Some("19.6.0"),
+    },
+    Model {
+        provider: "pi",
+        id: "openai-codex/gpt-6-luna",
+        family: "gpt-6-luna",
+        included: true,
+        min_cli: Some("19.6.0"),
+    },
     Model {
         provider: "pi",
         id: "openai-codex/gpt-6-astra",
         family: "gpt-6",
         included: true,
-        // omp 18.1.12 added gpt-6-astra to its openai-codex catalog (see the
-        // OMP_VERSION pin in the Dockerfile).
+        // omp 18.1.12 added gpt-6-astra to its openai-codex catalog.
         min_cli: Some("18.1.12"),
     },
     Model {
@@ -240,65 +282,11 @@ pub const MODELS: &[Model] = &[
         included: true,
         min_cli: None,
     },
-    Model {
-        provider: "pi",
-        id: "openai-codex/gpt-5.5",
-        family: "gpt-5",
-        included: true,
-        min_cli: None,
-    },
-    Model {
-        provider: "pi",
-        id: "openai-codex/gpt-5.4-nano",
-        family: "gpt-5",
-        included: true,
-        min_cli: None,
-    },
-    Model {
-        provider: "pi",
-        id: "openai-codex/gpt-5.2-codex",
-        family: "gpt-5",
-        included: true,
-        min_cli: None,
-    },
-    Model {
-        provider: "pi",
-        id: "openai-codex/gpt-5.1-codex-max",
-        family: "gpt-5",
-        included: true,
-        min_cli: None,
-    },
-    Model {
-        provider: "pi",
-        id: "openai-codex/gpt-5.1-codex",
-        family: "gpt-5",
-        included: true,
-        min_cli: None,
-    },
+    // gpt-5.5, the 5.1/5.2 codex ids and gpt-5.4-nano are gone from omp's
+    // catalog (19.x), and so are kimi-k2, kimi-k2-turbo-preview and kimi-k2.5.
     Model {
         provider: "pi",
         id: "kimi-code/kimi-for-coding",
-        family: "kimi",
-        included: true,
-        min_cli: None,
-    },
-    Model {
-        provider: "pi",
-        id: "kimi-code/kimi-k2",
-        family: "kimi",
-        included: true,
-        min_cli: None,
-    },
-    Model {
-        provider: "pi",
-        id: "kimi-code/kimi-k2-turbo-preview",
-        family: "kimi",
-        included: true,
-        min_cli: None,
-    },
-    Model {
-        provider: "pi",
-        id: "kimi-code/kimi-k2.5",
         family: "kimi",
         included: true,
         min_cli: None,
@@ -431,10 +419,11 @@ pub fn model_rows(provider: &str) -> Vec<Model> {
 
 /// How to price a model nobody listed, by what its id contains.
 ///
-/// **Order matters and is the whole subtlety.** `gpt-6` and the 5.6 tiers come
-/// before the general `gpt-5` arm, which `openai-codex/gpt-6-astra` and
-/// `gpt-5.6-luna` would otherwise also match — and pricing Luna at Sol's rate
-/// would make an A/B between them meaningless when they are 25x apart.
+/// **Order matters and is the whole subtlety.** Each tier comes before the
+/// broader arm that would also match it: the 5.6 tiers before `-luna` and
+/// `-sol`, which they also contain, those before `gpt-6`, and all of
+/// them before the general `gpt-5` arm. Pricing Luna at Sol's rate, or Sol at
+/// Astra's, would make an A/B between them meaningless when they are 20x apart.
 ///
 /// Data rather than a chain of `else if` because the web prices runs too, and a
 /// second hand-written chain in TypeScript is what this table exists to stop.
@@ -443,9 +432,13 @@ pub const FALLBACKS: &[(&str, &str)] = &[
     ("haiku", "haiku"),
     ("fable", "fable"),
     ("sonnet", "sonnet"),
-    ("gpt-6", "gpt-6"),
+    ("5.6-sol", "gpt-5.6-sol"),
     ("5.6-terra", "gpt-5.6-terra"),
     ("5.6-luna", "gpt-5.6-luna"),
+    ("6.3-astra", "gpt-6.3-astra"),
+    ("-luna", "gpt-6-luna"),
+    ("-sol", "gpt-6-sol"),
+    ("gpt-6", "gpt-6"),
     ("gpt-5", "gpt-5"),
     ("codex", "gpt-5"),
     ("openai", "gpt-5"),
@@ -888,6 +881,12 @@ mod tests {
     fn each_provider_lists_ids_in_its_own_shape() {
         assert!(models_for("cursor").contains(&"gpt-5.6-sol"));
         assert!(models_for("pi").contains(&"openai-codex/gpt-6-astra"));
+        for newest in ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"] {
+            assert!(
+                models_for("pi").contains(&format!("openai-codex/{newest}").as_str()),
+                "{newest} not offered on pi"
+            );
+        }
         assert!(!models_for("pi").iter().any(|id| !id.contains('/')));
         assert!(!models_for("cursor").iter().any(|id| id.contains('/')));
         assert!(models_for("nobody").is_empty());
@@ -929,6 +928,15 @@ mod tests {
         // Both contain "gpt-5", and one contains "codex" too.
         assert_eq!(family_for("some-gpt-5.6-luna-build").id, "gpt-5.6-luna");
         assert_eq!(family_for("gpt-6-astra-codex").id, "gpt-6");
+        // `gpt-5.6-luna` contains `-luna`, and `gpt-5.6-sol` contains `-sol`.
+        assert_eq!(family_for("openai-codex/gpt-5.6-sol").id, "gpt-5.6-sol");
+        assert_eq!(family_for("gpt-5.6-luna-mini").id, "gpt-5.6-luna");
+        // Unlisted 6.x Sols and Lunas find their tier, not Astra's gpt-6 arm.
+        assert_eq!(family_for("openai-codex/gpt-6.1-sol").id, "gpt-6-sol");
+        assert_eq!(family_for("gpt-6-sol").id, "gpt-6-sol");
+        assert_eq!(family_for("gpt-6.1-luna").id, "gpt-6-luna");
+        assert_eq!(family_for("gpt-6.3-astra-pro").id, "gpt-6.3-astra");
+        assert_eq!(family_for("gpt-6.2-astra").id, "gpt-6");
         // Cursor's `claude-sonnet-5` is listed, so it never reaches a fallback
         // — but an unlisted Anthropic id must still find Sonnet, not gpt-5.
         assert_eq!(family_for("claude-sonnet-4.9").id, "sonnet");

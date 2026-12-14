@@ -242,7 +242,7 @@ fn thinking_args(effort: Option<&str>) -> Vec<String> {
 /// loads only once).
 const REPO_SKILL_DIRS: &[&str] = &[".agents/skills", ".claude/skills"];
 
-/// A `--config` overlay naming each repo's skill folders, for a multi-repo run.
+/// Each repo's skill folders, for a multi-repo run; empty otherwise.
 ///
 /// omp looks for project skills in its working directory and the folders
 /// above it, never below. A multi-repo run starts it in the container that
@@ -250,10 +250,14 @@ const REPO_SKILL_DIRS: &[&str] = &[".agents/skills", ".claude/skills"];
 /// frontend's `verify-web-changes`, written for exactly the browser trouble
 /// its pi steps kept hitting, was never offered to them. A single-repo run
 /// starts omp in the repo itself, where it finds them unaided.
-fn repo_skills_overlay(cwd: &Path, env: &HashMap<String, String>) -> Option<String> {
-    let raw = env.get("HARNESS_REPOS").filter(|v| !v.trim().is_empty())?;
-    let repos: Vec<serde_json::Value> = serde_json::from_str(raw).ok()?;
-    let dirs: Vec<String> = repos
+fn repo_skill_dirs(cwd: &Path, env: &HashMap<String, String>) -> Vec<String> {
+    let Some(raw) = env.get("HARNESS_REPOS").filter(|v| !v.trim().is_empty()) else {
+        return Vec::new();
+    };
+    let Ok(repos) = serde_json::from_str::<Vec<serde_json::Value>>(raw) else {
+        return Vec::new();
+    };
+    repos
         .iter()
         .filter_map(|r| r.get("folder").and_then(|f| f.as_str()))
         .flat_map(|folder| {
@@ -263,12 +267,41 @@ fn repo_skills_overlay(cwd: &Path, env: &HashMap<String, String>) -> Option<Stri
         })
         .filter(|dir| dir.is_dir())
         .map(|dir| dir.to_string_lossy().into_owned())
-        .collect();
-    if dirs.is_empty() {
-        return None;
+        .collect()
+}
+
+/// The `--config` overlay every step's omp gets.
+///
+/// `mcp.shared: false` keeps a step's MCP servers inside its own omp. Shared
+/// (omp 19's default), they would run in the omp daemon and outlive the step
+/// by `mcp.idleStopMinutes`, holding the daemon open with them. Each repo's
+/// skill folders ride along in a multi-repo run ([`repo_skill_dirs`]).
+fn omp_config_overlay(cwd: &Path, env: &HashMap<String, String>) -> String {
+    let mut overlay = serde_json::json!({ "mcp": { "shared": false } });
+    let dirs = repo_skill_dirs(cwd, env);
+    if !dirs.is_empty() {
+        overlay["skills"] = serde_json::json!({ "customDirectories": dirs });
     }
-    let overlay = serde_json::json!({ "skills": { "customDirectories": dirs } });
-    serde_yaml::to_string(&overlay).ok()
+    serde_yaml::to_string(&overlay).unwrap_or_default()
+}
+
+/// Environment variable naming the folder omp 19 keeps its daemon in.
+const OMP_DAEMON_DIR_ENV: &str = "OMP_DAEMON_DIR";
+
+/// A private folder for the omp daemon of one step or chat turn.
+///
+/// From 19.0 omp runs a per-user background daemon (bash services, MCP
+/// servers, LSP) that every omp process on the machine shares. It starts
+/// detached from whichever process needed it first, so it keeps that
+/// process's environment and, under Landlock, its write rules for the whole
+/// of its life. Shared across steps, a daemon started by one run's step would
+/// carry that run's credentials into another's and refuse writes to the other
+/// run's workspace. One folder per process gives each its own daemon, which
+/// exits a few seconds after its omp does (`OMP_DAEMON_IDLE_GRACE_MS`, 3 s by
+/// default). Temp is writable under the step's confinement, and short enough
+/// for a Unix socket path.
+pub(crate) fn private_daemon_dir() -> std::io::Result<tempfile::TempDir> {
+    tempfile::Builder::new().prefix("omp-d-").tempdir()
 }
 
 #[async_trait]
@@ -318,28 +351,26 @@ impl PromptAgent for PiAgent {
             None
         };
 
-        let _skills_overlay = match repo_skills_overlay(&req.cwd, &req.env_vars) {
-            Some(yaml) => {
-                let dir = tempfile::Builder::new()
-                    .prefix("harness-omp-skills-")
-                    .tempdir()
-                    .map_err(|e| AgentError(e.to_string()))?;
-                let file = dir.path().join("config.yml");
-                std::fs::write(&file, yaml).map_err(|e| AgentError(e.to_string()))?;
-                args.push("--config".to_string());
-                args.push(file.to_string_lossy().into_owned());
-                Some(dir)
-            }
-            None => None,
-        };
+        let overlay_dir = tempfile::Builder::new()
+            .prefix("harness-omp-config-")
+            .tempdir()
+            .map_err(|e| AgentError(e.to_string()))?;
+        let overlay_file = overlay_dir.path().join("config.yml");
+        std::fs::write(&overlay_file, omp_config_overlay(&req.cwd, &req.env_vars))
+            .map_err(|e| AgentError(e.to_string()))?;
+        args.push("--config".to_string());
+        args.push(overlay_file.to_string_lossy().into_owned());
 
-        let env_vars = if let Some(hooks) = req.hooks.as_ref() {
-            let mut cloned = req.env_vars.clone();
-            cloned.insert("HARNESS_HOOKS".into(), crate::hooks::omp_hooks_env(hooks));
-            cloned
-        } else {
-            req.env_vars.clone()
-        };
+        let daemon_dir = private_daemon_dir().map_err(|e| AgentError(e.to_string()))?;
+
+        let mut env_vars = req.env_vars.clone();
+        if let Some(hooks) = req.hooks.as_ref() {
+            env_vars.insert("HARNESS_HOOKS".into(), crate::hooks::omp_hooks_env(hooks));
+        }
+        env_vars.insert(
+            OMP_DAEMON_DIR_ENV.into(),
+            daemon_dir.path().to_string_lossy().into_owned(),
+        );
 
         // Retries of a run that never reached the model, so far.
         let mut empty_round = 0usize;
@@ -1417,7 +1448,7 @@ mod tests {
             r#"[{"folder":"frontend"},{"folder":"backend"},{"folder":"gone"}]"#.to_string(),
         )]);
 
-        let yaml = repo_skills_overlay(root.path(), &env).expect("an overlay");
+        let yaml = omp_config_overlay(root.path(), &env);
         let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
         let dirs: Vec<PathBuf> = parsed["skills"]["customDirectories"]
             .as_sequence()
@@ -1432,22 +1463,27 @@ mod tests {
                 root.path().join("frontend/.claude/skills"),
             ]
         );
+        assert_eq!(parsed["mcp"]["shared"], serde_yaml::Value::Bool(false));
     }
 
     /// A single-repo run starts omp in the repo, where it finds the skills
-    /// itself; a multi-repo run with none gets no overlay either.
+    /// itself, and a multi-repo run with none has none to name; both still
+    /// keep their MCP servers out of the shared daemon.
     #[test]
-    fn no_overlay_without_repo_skills() {
+    fn overlay_without_repo_skills_only_unshares_mcp() {
         let root = tempfile::tempdir().unwrap();
-        assert!(repo_skills_overlay(root.path(), &HashMap::new()).is_none());
-        let env = HashMap::from([(
+        std::fs::create_dir_all(root.path().join("backend")).unwrap();
+        let multi = HashMap::from([(
             "HARNESS_REPOS".to_string(),
             r#"[{"folder":"backend"}]"#.to_string(),
         )]);
-        std::fs::create_dir_all(root.path().join("backend")).unwrap();
-        assert!(repo_skills_overlay(root.path(), &env).is_none());
         let broken = HashMap::from([("HARNESS_REPOS".to_string(), "not json".to_string())]);
-        assert!(repo_skills_overlay(root.path(), &broken).is_none());
+        for env in [HashMap::new(), multi, broken] {
+            let parsed: serde_yaml::Value =
+                serde_yaml::from_str(&omp_config_overlay(root.path(), &env)).unwrap();
+            assert_eq!(parsed["mcp"]["shared"], serde_yaml::Value::Bool(false));
+            assert!(parsed.get("skills").is_none(), "{parsed:?}");
+        }
     }
 
     #[test]

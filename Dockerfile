@@ -66,7 +66,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # too.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates curl file git bash xz-utils unzip jq libicu72 \
+        ca-certificates curl file git bash xz-utils unzip jq libicu72 tini \
         build-essential pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
@@ -107,7 +107,13 @@ RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
 # could never provision a toolchain (cargo/pnpm/…). Install bun into /opt/bun via
 # BUN_INSTALL (so its global packages, incl. omp, land there too) and move the
 # mise binary into /usr/local/bin.
-RUN curl -fsSL https://bun.sh/install | BUN_INSTALL=/opt/bun bash \
+#
+# Pinned, for the reason the omp layer below spells out: an unpinned install
+# in a cached layer is whatever was current the first time it was built. omp
+# 19 refuses to start on a Bun older than 1.4.4 (its `engines.bun`), so keep
+# this at or above that.
+ARG BUN_VERSION=1.4.5
+RUN curl -fsSL https://bun.sh/install | BUN_INSTALL=/opt/bun bash -s "bun-v${BUN_VERSION}" \
     && chmod -R a+rX /opt/bun \
     && ln -sf /opt/bun/bin/bun /usr/local/bin/bun
 
@@ -127,9 +133,10 @@ RUN curl -fsSL https://bun.sh/install | BUN_INSTALL=/opt/bun bash \
 # lives in /opt/bun, out of reach of the `npm install --prefix` the
 # system routes use — so this line is the only place its version is decided.
 #
-# 18.1.12 added gpt-6-astra to omp's openai-codex catalog; keep this at or
-# above that for as long as any workflow pins an Astra model.
-ARG OMP_VERSION=18.1.15
+# 19.6.0 knows gpt-6.3-astra, gpt-6.2-sol and gpt-6-luna; the bundled
+# workflows pin the first, so keep this at or above that. It needs the Bun
+# pinned above (>= 1.4.4).
+ARG OMP_VERSION=19.6.0
 RUN BUN_INSTALL=/opt/bun /opt/bun/bin/bun install -g "@oh-my-pi/pi-coding-agent@${OMP_VERSION}" \
     && chmod -R a+rX /opt/bun \
     && ln -sf /opt/bun/bin/omp /usr/local/bin/omp
@@ -281,5 +288,9 @@ ENV HOME=/home/harness \
 WORKDIR /home/harness
 EXPOSE 8080
 
-ENTRYPOINT ["harness"]
+# tini as PID 1 reaps orphans. omp 19 starts a background daemon that
+# double-forks away from the step, so it is reparented to PID 1 when it exits;
+# `harness` as PID 1 never waits on processes it did not start, and each one
+# would stay behind as a zombie.
+ENTRYPOINT ["/usr/bin/tini", "--", "harness"]
 CMD ["serve"]

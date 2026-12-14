@@ -3760,7 +3760,7 @@ mod tests {
     #[test]
     fn ab_swap_replaces_every_kimi_occurrence_and_leaves_others() {
         // Real bundled workflow: kimi as the default + many node pins + a loop
-        // body, with gpt-6-astra and sonnet pinned on specialist review steps.
+        // body, with gpt-6.3-astra and sonnet pinned on specialist review steps.
         let yaml = harness_runner::default_workflow("revise-task").expect("bundled revise-task");
         let mut wf = parse_workflow(yaml).expect("revise-task parses");
 
@@ -3772,8 +3772,8 @@ mod tests {
             "kimi present"
         );
         assert!(
-            has(&before, "pi", "openai-codex/gpt-6-astra"),
-            "gpt-6-astra present"
+            has(&before, "pi", "openai-codex/gpt-6.3-astra"),
+            "gpt-6.3-astra present"
         );
         assert!(has(&before, "claude", "sonnet"), "sonnet present");
 
@@ -3801,8 +3801,8 @@ mod tests {
         );
         // Specialist review steps pinned to other models are untouched.
         assert!(
-            has(&after, "pi", "openai-codex/gpt-6-astra"),
-            "gpt-6-astra unchanged"
+            has(&after, "pi", "openai-codex/gpt-6.3-astra"),
+            "gpt-6.3-astra unchanged"
         );
         assert!(has(&after, "claude", "sonnet"), "sonnet unchanged");
     }

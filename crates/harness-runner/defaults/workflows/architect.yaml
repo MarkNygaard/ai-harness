@@ -302,10 +302,10 @@ nodes:
     trigger_rule: none_failed_min_one_success
     loop:
       # Model-diverse from the Kimi implementer — a different bias profile is the
-      # whole point of this guard. gpt-5.x via omp on the ChatGPT subscription;
+      # whole point of this guard. GPT Sol via omp on the ChatGPT subscription;
       # the id MUST be namespace-qualified or the pi provider mis-prefixes it.
       provider: pi
-      model: openai-codex/gpt-5.6-sol
+      model: openai-codex/gpt-6.2-sol
       # A loop (not a plain node) so a transient empty/failed reviewer turn gets
       # retried instead of silently waving the diff through. The
       # `require-behavior-review` gate below then fails the run loudly if the

@@ -163,7 +163,10 @@ tests are the source of truth.*
   (`build_args` builds the `omp` invocation; `OMP_PLUGIN_DIRS` → `--plugin-dir`).
   omp finds project skills only at and above its working directory, so in a
   multi-repo run each repo's `.agents/skills` / `.claude/skills` reach it
-  through a `--config` overlay (`repo_skills_overlay`).
+  through a `--config` overlay (`omp_config_overlay`), which also sets
+  `mcp.shared: false`. Each step and chat turn gets its own omp daemon folder
+  (`OMP_DAEMON_DIR`, `private_daemon_dir`): omp 19's daemon keeps the
+  environment and Landlock rules of the process that started it.
   Verify with `cargo test -p harness-runner`.
 - **Cursor (`cursor-agent`)** — `CursorAgent` in `crates/harness-runner/src/cursor.rs`
   (`provider: cursor`). Headless: `cursor-agent -p "<prompt>" --output-format json
