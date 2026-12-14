@@ -7,9 +7,22 @@ import { SubscriptionsRow } from "@/components/dashboard/SubscriptionsRow";
 import { StartedBy } from "@/components/StartedBy";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { PERIODS, type Period } from "@/lib/dashboard-metrics";
 import { useRuns } from "@/lib/runs";
 import { useProjects } from "@/lib/projects";
+import {
+  describeSegment,
+  runSegments,
+  type RunSegment,
+} from "@/lib/run-segments";
 import type { RunSummary } from "@/types/run";
 
 /** Sentinel filter value meaning "all projects". */
@@ -251,7 +264,8 @@ function FilterButton({
  * Each workflow label carries who started that run, as initials tucked over
  * its left edge. A task's runs can come from different people (one builds,
  * another asks for changes), and initials gathered in one group could not say
- * which run was whose.
+ * which run was whose. Back-to-back runs of one workflow (a scheduled job
+ * that keeps its title) fold into one label with a count; see `runSegments`.
  */
 function TaskRow({ task, divider }: { task: Task; divider: boolean }) {
   const finishedTime = new Date(task.finishedAt).toLocaleTimeString(undefined, {
@@ -274,31 +288,104 @@ function TaskRow({ task, divider }: { task: Task; divider: boolean }) {
         </Badge>
       )}
       <div className="flex shrink-0 items-center gap-1.5">
-        {task.runs.map((r) => (
-          <Link
-            key={r.id}
-            to={`/runs/${r.id}`}
-            title={`${r.workflow_name} — ${r.status}`}
-            className="flex items-center"
-          >
-            {/* Over the label's left edge, above it, ringed so the overlap
-                reads as one person on one run rather than a clipped circle. */}
-            <StartedBy
-              actor={r.trigger_actor}
-              source={r.trigger_source}
-              triggerId={r.trigger_id}
-              size="sm"
-              className="relative z-10 -mr-1.5 ring-2 ring-background"
-            />
-            <Badge
-              variant={RUN_STATUS_VARIANT[r.status] ?? "default"}
-              className="font-mono text-[10px] hover:opacity-80"
+        {runSegments(task.runs).map((seg) =>
+          seg.runs.length === 1 ? (
+            <Link
+              key={seg.latest.id}
+              to={`/runs/${seg.latest.id}`}
+              title={`${seg.workflow} — ${seg.latest.status}`}
+              className="flex items-center"
             >
-              {r.workflow_name}
-            </Badge>
-          </Link>
-        ))}
+              <RunLabel run={seg.latest} />
+            </Link>
+          ) : (
+            <FoldedRuns key={seg.latest.id} segment={seg} />
+          ),
+        )}
       </div>
     </div>
+  );
+}
+
+/**
+ * A workflow label with who started the run tucked over its left edge, ringed
+ * so the overlap reads as one person on one run rather than a clipped circle.
+ */
+function RunLabel({ run, count }: { run: RunSummary; count?: number }) {
+  return (
+    <>
+      <StartedBy
+        actor={run.trigger_actor}
+        source={run.trigger_source}
+        triggerId={run.trigger_id}
+        size="sm"
+        className="relative z-10 -mr-1.5 ring-2 ring-background"
+      />
+      <Badge
+        variant={RUN_STATUS_VARIANT[run.status] ?? "default"}
+        className="font-mono text-[10px] hover:opacity-80"
+      >
+        {run.workflow_name}
+        {count ? (
+          <span className="tabular-nums opacity-70">×{count}</span>
+        ) : null}
+      </Badge>
+    </>
+  );
+}
+
+/**
+ * Back-to-back runs of one workflow as a single label: the newest run's status
+ * and who started it, with a count. It opens a list of every run, newest
+ * first, each linking to its page.
+ */
+function FoldedRuns({ segment }: { segment: RunSegment }) {
+  const newestFirst = [...segment.runs].reverse();
+  const today = new Date().toDateString();
+  const when = (iso: string) => {
+    const d = new Date(iso);
+    const time = d.toLocaleTimeString(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    return d.toDateString() === today
+      ? time
+      : `${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${time}`;
+  };
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        title={`${segment.workflow} — ${describeSegment(segment)}`}
+        className="flex cursor-pointer items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <RunLabel run={segment.latest} count={segment.runs.length} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="max-h-80 w-auto min-w-56">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>
+            {segment.workflow} · {describeSegment(segment)}
+          </DropdownMenuLabel>
+          {newestFirst.map((r) => (
+            <DropdownMenuItem key={r.id} render={<Link to={`/runs/${r.id}`} />}>
+              <StartedBy
+                actor={r.trigger_actor}
+                source={r.trigger_source}
+                triggerId={r.trigger_id}
+                size="sm"
+              />
+              <span className="font-mono text-[11px] text-muted-foreground">
+                {when(r.recorded_at)}
+              </span>
+              <Badge
+                variant={RUN_STATUS_VARIANT[r.status] ?? "default"}
+                className="ml-auto text-[10px]"
+              >
+                {r.status}
+              </Badge>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
