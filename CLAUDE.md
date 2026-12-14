@@ -225,7 +225,8 @@ tests are the source of truth.*
   not choose between them: omp keeps one `openai-codex` login per ChatGPT
   account and ranks and rotates them itself. A sign-in as an account already
   on record refreshes that row; removing one disables only its login in omp's
-  `agent.db`, matched on `accountId`.
+  `agent.db`, matched on `accountId` plus email: the seats of one Team
+  workspace share an `accountId` (`codex_accounts::Login`).
 - **Filesystem confinement** — every step's process (Claude, Pi, Cursor, and
   `bash`/`script` bodies) is confined with Landlock to writing only in its
   workspace, the clones' git dirs, temp, the shared caches and the agents' state
