@@ -2,7 +2,7 @@ import { RUN_STATUS_VARIANT } from "@/components/runflow/format";
 import { useMemo, useState } from "react";
 import { Link, useParams, useNavigate } from "react-router-dom";
 import { ReactFlowProvider } from "@xyflow/react";
-import { Info } from "lucide-react";
+import { Info, ListX } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { StartedBy, useStartedByText } from "@/components/StartedBy";
 import { Badge } from "@/components/ui/badge";
@@ -99,7 +99,21 @@ export function RunDetailPage() {
               {cancel.isPending ? "Stopping…" : "Stop"}
             </Button>
           )}
-          {!run.live && id && (
+          {/* A queued run has nothing to stop yet; cancelling it takes it out
+              of the queue before it starts. */}
+          {run.status === "queued" && id && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={cancel.isPending}
+              title="Take this run out of the queue before it starts"
+              onClick={() => cancel.mutate(id)}
+            >
+              <ListX className="size-3.5" />
+              {cancel.isPending ? "Removing…" : "Remove from queue"}
+            </Button>
+          )}
+          {!run.live && run.status !== "queued" && id && (
             <Button
               variant="outline"
               size="sm"

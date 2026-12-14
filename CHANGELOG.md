@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A queued run can be taken out of the queue.** The run page shows "Remove
+  from queue" while a run waits its turn (it showed Rerun, as if the run had
+  finished), and queued rows in the runs list get the same action. The run
+  ends as cancelled before it starts.
+
 - **omp 19.6.0, and the newest GPT tiers on `pi`.** `openai-codex/gpt-6.3-astra`,
   `gpt-6.2-sol` and `gpt-6-luna` are offered in the editor (they need omp
   >= 19.6.0) and priced per tier: $8/$40, $2/$10 and $0.10/$0.50 per MTok. The
