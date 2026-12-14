@@ -546,7 +546,7 @@ mod tests {
                 .find(|n| n.id == "gpt-review-fix")
                 .unwrap_or_else(|| panic!("`{name}` has a gpt review node"));
             assert_eq!(node.provider.as_deref(), Some("pi"));
-            assert_eq!(node.model.as_deref(), Some("openai-codex/gpt-6-astra"));
+            assert_eq!(node.model.as_deref(), Some("openai-codex/gpt-6.3-astra"));
         }
     }
 
@@ -745,7 +745,7 @@ mod tests {
         assert_eq!(node("gpt-review-fix").provider.as_deref(), Some("pi"));
         assert_eq!(
             node("gpt-review-fix").model.as_deref(),
-            Some("openai-codex/gpt-6-astra")
+            Some("openai-codex/gpt-6.3-astra")
         );
         assert_eq!(
             node("anthropic-review-fix").provider.as_deref(),

@@ -1834,10 +1834,11 @@ nodes:
                 .find(|p| p.id == "pi")
                 .expect("pi offered with codex connected")
         };
-        let astra = "openai-codex/gpt-6-astra";
+        let astra = "openai-codex/gpt-6.3-astra";
 
-        // omp 18.1.9 predates Astra (18.1.12): held back, with both versions.
-        let old = pi(&InstalledClis::from([("pi".into(), "18.1.9".into())]));
+        // omp 18.1.15 predates GPT-6.3 Astra (19.6.0): held back, with both
+        // versions, while the older Astra it does know stays offered.
+        let old = pi(&InstalledClis::from([("pi".into(), "18.1.15".into())]));
         assert!(!old.models.contains(&astra));
         let held = old
             .unavailable
@@ -1846,13 +1847,14 @@ nodes:
             .expect("listed");
         assert_eq!(
             (held.min_cli, held.installed.as_str()),
-            ("18.1.12", "18.1.9")
+            ("19.6.0", "18.1.15")
         );
+        assert!(old.models.contains(&"openai-codex/gpt-6-astra"));
         // Models with no minimum are unaffected.
         assert!(old.models.contains(&"openai-codex/gpt-5.6-sol"));
 
         // New enough, or not known: offered as usual.
-        let new = pi(&InstalledClis::from([("pi".into(), "18.1.15".into())]));
+        let new = pi(&InstalledClis::from([("pi".into(), "19.6.0".into())]));
         assert!(new.models.contains(&astra));
         assert!(new.unavailable.is_empty());
         assert!(pi(&InstalledClis::new()).models.contains(&astra));
@@ -1892,14 +1894,17 @@ nodes:
         );
         assert!(!has(&codex, "codex"));
         // The id the bundled workflows pin is offerable, and so are the
-        // three 5.6 tiers.
-        assert!(models(&codex, "pi").contains(&"openai-codex/gpt-5.5"));
+        // newest Sol and Luna and the three 5.6 tiers.
+        for id in ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"] {
+            assert!(models(&codex, "pi")
+                .iter()
+                .any(|m| *m == format!("openai-codex/{id}")));
+        }
         for tier in ["sol", "terra", "luna"] {
             assert!(models(&codex, "pi")
                 .iter()
                 .any(|m| *m == format!("openai-codex/gpt-5.6-{tier}")));
         }
-        assert!(models(&codex, "pi").contains(&"openai-codex/gpt-5.1-codex"));
         // On `pi` an OpenAI id must be namespace-qualified — Astra included.
         assert!(models(&codex, "pi").contains(&"openai-codex/gpt-6-astra"));
         assert!(!models(&codex, "pi")

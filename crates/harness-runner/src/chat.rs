@@ -337,6 +337,17 @@ async fn spawn(program: &Path, args: &[String], turn: &ChatTurn) -> Result<Outpu
     if let (Some(code), false) = (&turn.code_dir, claude) {
         cmd.env(OMP_CODE_ROOT_ENV, code);
     }
+    // omp's daemon of its own, so it neither carries this turn's token into
+    // another turn nor serves this one with someone else's (see
+    // `pi::private_daemon_dir`). Kept until the turn has finished.
+    let _daemon_dir = if claude {
+        None
+    } else {
+        let dir = crate::pi::private_daemon_dir()
+            .map_err(|e| AgentError(format!("could not make omp's daemon folder: {e}")))?;
+        cmd.env("OMP_DAEMON_DIR", dir.path());
+        Some(dir)
+    };
     // A chat agent, and every MCP server it starts, runs what a model decides:
     // it has no business with the control plane's database URL or secret key,
     // nor with another agent's credentials. Its own come back from the server's

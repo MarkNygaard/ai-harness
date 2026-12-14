@@ -486,10 +486,10 @@ nodes:
     # — no per-token API-key billing). The ChatGPT account exposes the general
     # models but NOT the `-codex` variants, so use a general one. The model id
     # MUST be namespace-qualified (`openai-codex/...`): a bare name would be
-    # mis-prefixed to `kimi-code/...` by the pi provider. Astra needs
-    # omp >= 18.1.12 and is still rolling out per plan — if this account does
-    # not have it yet, drop to `openai-codex/gpt-5.6-sol`.
-    model: openai-codex/gpt-6-astra
+    # mis-prefixed to `kimi-code/...` by the pi provider. GPT-6.3 Astra needs
+    # omp >= 19.6.0 and is still rolling out per plan — if this account does
+    # not have it yet, drop to `openai-codex/gpt-6.2-sol`.
+    model: openai-codex/gpt-6.3-astra
     effort: high
     context: fresh
     prompt: |

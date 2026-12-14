@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **omp 19.6.0, and the newest GPT tiers on `pi`.** `openai-codex/gpt-6.3-astra`,
+  `gpt-6.2-sol` and `gpt-6-luna` are offered in the editor (they need omp
+  >= 19.6.0) and priced per tier: $8/$40, $2/$10 and $0.10/$0.50 per MTok. The
+  `gpt-review-fix` step in `review-pr` and `revise-task` now runs GPT-6.3
+  Astra, and `architect`'s plan guard GPT-6.2 Sol. An account still waiting
+  for the 6.3 rollout should pin those nodes to `openai-codex/gpt-6.2-sol`.
+  Ids omp 19 no longer has are dropped from the `pi` list: `gpt-5.5`,
+  `gpt-5.4-nano`, the 5.1/5.2 `-codex` ids, `kimi-k2`, `kimi-k2-turbo-preview`
+  and `kimi-k2.5`.
+- **The image pins Bun (1.4.5) and runs `tini` as PID 1.** omp 19 refuses a
+  Bun older than 1.4.4, and its background daemon double-forks away from the
+  step, so something has to reap it. Each step and chat turn gets its own omp
+  daemon folder, and step MCP servers stay out of the shared daemon
+  (`mcp.shared: false`).
+
 - **GPT-6 Astra and the GPT-5.6 tiers are selectable on `codex` and `pi`.**
   `gpt-6-astra` plus `gpt-5.6-sol`/`-terra`/`-luna` (and their
   `openai-codex/`-qualified forms for Pi, which rejects a bare OpenAI id). Sol

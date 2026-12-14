@@ -41,6 +41,16 @@
       }
     },
     {
+      "id": "gpt-6.3-astra",
+      "lane": "gpt",
+      "rates": {
+        "input": 8.0,
+        "output": 40.0,
+        "cache_read": 0.4,
+        "cache_write": 10.0
+      }
+    },
+    {
       "id": "gpt-6",
       "lane": "gpt",
       "rates": {
@@ -48,6 +58,26 @@
         "output": 50.0,
         "cache_read": 1.0,
         "cache_write": 12.5
+      }
+    },
+    {
+      "id": "gpt-6-sol",
+      "lane": "gpt",
+      "rates": {
+        "input": 2.0,
+        "output": 10.0,
+        "cache_read": 0.1,
+        "cache_write": 2.5
+      }
+    },
+    {
+      "id": "gpt-6-luna",
+      "lane": "gpt",
+      "rates": {
+        "input": 0.1,
+        "output": 0.5,
+        "cache_read": 0.01,
+        "cache_write": 0.125
       }
     },
     {
@@ -158,6 +188,27 @@
     },
     {
       "provider": "pi",
+      "id": "openai-codex/gpt-6.3-astra",
+      "family": "gpt-6.3-astra",
+      "included": true,
+      "min_cli": "19.6.0"
+    },
+    {
+      "provider": "pi",
+      "id": "openai-codex/gpt-6.2-sol",
+      "family": "gpt-6-sol",
+      "included": true,
+      "min_cli": "19.6.0"
+    },
+    {
+      "provider": "pi",
+      "id": "openai-codex/gpt-6-luna",
+      "family": "gpt-6-luna",
+      "included": true,
+      "min_cli": "19.6.0"
+    },
+    {
+      "provider": "pi",
       "id": "openai-codex/gpt-6-astra",
       "family": "gpt-6",
       "included": true,
@@ -183,55 +234,7 @@
     },
     {
       "provider": "pi",
-      "id": "openai-codex/gpt-5.5",
-      "family": "gpt-5",
-      "included": true
-    },
-    {
-      "provider": "pi",
-      "id": "openai-codex/gpt-5.4-nano",
-      "family": "gpt-5",
-      "included": true
-    },
-    {
-      "provider": "pi",
-      "id": "openai-codex/gpt-5.2-codex",
-      "family": "gpt-5",
-      "included": true
-    },
-    {
-      "provider": "pi",
-      "id": "openai-codex/gpt-5.1-codex-max",
-      "family": "gpt-5",
-      "included": true
-    },
-    {
-      "provider": "pi",
-      "id": "openai-codex/gpt-5.1-codex",
-      "family": "gpt-5",
-      "included": true
-    },
-    {
-      "provider": "pi",
       "id": "kimi-code/kimi-for-coding",
-      "family": "kimi",
-      "included": true
-    },
-    {
-      "provider": "pi",
-      "id": "kimi-code/kimi-k2",
-      "family": "kimi",
-      "included": true
-    },
-    {
-      "provider": "pi",
-      "id": "kimi-code/kimi-k2-turbo-preview",
-      "family": "kimi",
-      "included": true
-    },
-    {
-      "provider": "pi",
-      "id": "kimi-code/kimi-k2.5",
       "family": "kimi",
       "included": true
     },
@@ -344,8 +347,8 @@
       "sonnet"
     ],
     [
-      "gpt-6",
-      "gpt-6"
+      "5.6-sol",
+      "gpt-5.6-sol"
     ],
     [
       "5.6-terra",
@@ -354,6 +357,22 @@
     [
       "5.6-luna",
       "gpt-5.6-luna"
+    ],
+    [
+      "6.3-astra",
+      "gpt-6.3-astra"
+    ],
+    [
+      "-luna",
+      "gpt-6-luna"
+    ],
+    [
+      "-sol",
+      "gpt-6-sol"
+    ],
+    [
+      "gpt-6",
+      "gpt-6"
     ],
     [
       "gpt-5",
