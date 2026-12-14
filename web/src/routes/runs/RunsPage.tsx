@@ -1,13 +1,13 @@
 import { RUN_STATUS_VARIANT } from "@/components/runflow/format";
 import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowRight, Play, Trash2 } from "lucide-react";
+import { ArrowRight, ListX, Play, Trash2 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { StartedBy } from "@/components/StartedBy";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { useCreateRun, useDeleteRun, useRuns } from "@/lib/runs";
+import { useCancelRun, useCreateRun, useDeleteRun, useRuns } from "@/lib/runs";
 import {
   Select,
   SelectContent,
@@ -88,14 +88,21 @@ export function RunsPage() {
   );
 }
 
-function RunRow({ run }: { run: RunSummary }) {
+export function RunRow({ run }: { run: RunSummary }) {
   const del = useDeleteRun();
+  const cancel = useCancelRun();
   const navigate = useNavigate();
   function onOpenPair(e: React.MouseEvent) {
     // The row is a Link — divert to the pair comparison instead of the run.
     e.preventDefault();
     e.stopPropagation();
     if (run.ab_pair_id) navigate(`/runs/pair/${run.ab_pair_id}`);
+  }
+  function onUnqueue(e: React.MouseEvent) {
+    // The row is a Link — don't navigate when taking the run out of the queue.
+    e.preventDefault();
+    e.stopPropagation();
+    cancel.mutate(run.id);
   }
   function onDelete(e: React.MouseEvent) {
     // The row is a Link — don't navigate when deleting.
@@ -152,6 +159,20 @@ function RunRow({ run }: { run: RunSummary }) {
             <div>{relativeTime(run.recorded_at)}</div>
           </div>
           <ArrowRight className="h-4 w-4 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
+          {run.status === "queued" && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Remove from queue"
+              title="Remove from queue"
+              disabled={cancel.isPending}
+              onClick={onUnqueue}
+              className="size-7 shrink-0 text-muted-foreground hover:text-foreground"
+            >
+              <ListX className="size-3.5" />
+            </Button>
+          )}
           <Button
             type="button"
             variant="ghost"
