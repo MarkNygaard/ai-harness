@@ -659,9 +659,15 @@ async fn codex_cards(
                     .map(str::to_string)
             };
             let account_id = meta_str("accountId");
-            let known = accounts
-                .iter()
-                .find(|a| a.account_id.is_some() && a.account_id == account_id);
+            // Seats of one workspace share the account id: the email tells
+            // their reports apart.
+            let login = account_id
+                .clone()
+                .map(|a| super::codex_accounts::Login::new(a, meta_str("email")));
+            let known = accounts.iter().find(|a| match (&login, a.login()) {
+                (Some(l), Some(mine)) => mine.same(l),
+                _ => false,
+            });
             let name = known
                 .map(|a| a.label.clone())
                 .or_else(|| meta_str("email"))

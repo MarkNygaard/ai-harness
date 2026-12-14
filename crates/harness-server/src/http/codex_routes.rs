@@ -224,7 +224,9 @@ pub async fn connect_complete(
 
     // Each ChatGPT account is its own row (see `codex_accounts`): the one
     // already on record for this account, else a new one.
-    let key = super::codex_accounts::row_for_sign_in(store, &account_id).await;
+    let login =
+        super::codex_accounts::Login::new(&account_id, jwt_claim_str(&omp_id_token, "email"));
+    let key = super::codex_accounts::row_for_sign_in(store, &login).await;
     let mut fields = store.get(&key).await.ok().flatten().unwrap_or_default();
     fields.insert("auth_json".to_string(), auth_json.clone());
     fields.insert("account_id".to_string(), omp_account_id.clone());

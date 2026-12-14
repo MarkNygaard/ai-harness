@@ -13,7 +13,7 @@
 //! adding a duplicate, and removing one disables only that account's login in
 //! omp (`agent.db`, the way omp's own logout marks a row), not the others.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -118,18 +118,66 @@ fn account_id_of(fields: &BTreeMap<String, String>) -> Option<String> {
         .or_else(|| tokens(fields).and_then(|t| token_str(&t, "account_id")))
 }
 
-/// An account as its credential row describes it. `active` is the set of
-/// ChatGPT account ids omp holds a live login for, when it could be read.
+/// The email a credential row's sign-in was for, from its id token.
+fn email_of(fields: &BTreeMap<String, String>) -> Option<String> {
+    let id_token = token_str(&tokens(fields)?, "id_token")?;
+    super::codex_routes::jwt_claim_str(&id_token, "email")
+}
+
+/// One ChatGPT sign-in. `chatgpt_account_id` names the workspace on a Team
+/// or Enterprise plan, and every seat of the workspace carries the same one,
+/// so the id alone does not say whose sign-in it is: the email does. omp
+/// keys its `openai-codex` logins the same way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Login {
+    pub account_id: String,
+    pub email: Option<String>,
+}
+
+impl Login {
+    pub(crate) fn new(account_id: impl Into<String>, email: Option<String>) -> Self {
+        Self {
+            account_id: account_id.into(),
+            email: email
+                .map(|e| e.trim().to_lowercase())
+                .filter(|e| !e.is_empty()),
+        }
+    }
+
+    /// The sign-in a credential row holds, if it holds one.
+    fn of(fields: &BTreeMap<String, String>) -> Option<Self> {
+        Some(Self::new(account_id_of(fields)?, email_of(fields)))
+    }
+
+    /// Whether two records are the same sign-in. A side with no email on
+    /// record (an old row, a token that could not be read) is told apart by
+    /// the account id alone.
+    pub(crate) fn same(&self, other: &Login) -> bool {
+        self.account_id == other.account_id
+            && match (&self.email, &other.email) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            }
+    }
+}
+
+impl CodexAccount {
+    /// The sign-in this account is, when its row holds one.
+    pub(crate) fn login(&self) -> Option<Login> {
+        Some(Login::new(self.account_id.clone()?, self.email.clone()))
+    }
+}
+
+/// An account as its credential row describes it. `active` is the ChatGPT
+/// sign-ins omp holds a live login for, when they could be read.
 fn account_from(
     id: String,
     fields: &BTreeMap<String, String>,
-    active: Option<&HashSet<String>>,
+    active: Option<&[Login]>,
 ) -> CodexAccount {
     let toks = tokens(fields);
     let id_token = toks.as_ref().and_then(|t| token_str(t, "id_token"));
-    let email = id_token
-        .as_deref()
-        .and_then(|t| super::codex_routes::jwt_claim_str(t, "email"));
+    let email = email_of(fields);
     let plan = id_token
         .as_deref()
         .and_then(super::codex_routes::plan_from_jwt)
@@ -140,8 +188,8 @@ fn account_from(
                 .and_then(super::codex_routes::plan_from_jwt)
         });
     let account_id = account_id_of(fields);
-    let connected = match (active, &account_id) {
-        (Some(active), Some(a)) => active.contains(a),
+    let connected = match (active, Login::of(fields)) {
+        (Some(active), Some(login)) => active.iter().any(|a| a.same(&login)),
         // Without omp's view, having tokens on record is the best we know.
         (None, _) => toks.is_some(),
         (Some(_), None) => false,
@@ -162,16 +210,16 @@ fn account_from(
     }
 }
 
-/// The ChatGPT account ids omp holds an active login for. `None` when that
+/// The ChatGPT sign-ins omp holds an active login for. `None` when that
 /// can't be read here: no `agent.db` yet, or an external broker keeps them.
-pub(crate) async fn active_omp_accounts() -> Option<HashSet<String>> {
+pub(crate) async fn active_omp_accounts() -> Option<Vec<Login>> {
     if external_broker().is_some() {
         return None;
     }
     active_in(&agent_db()).await
 }
 
-async fn active_in(path: &std::path::Path) -> Option<HashSet<String>> {
+async fn active_in(path: &std::path::Path) -> Option<Vec<Login>> {
     if !path.is_file() {
         return None;
     }
@@ -179,25 +227,30 @@ async fn active_in(path: &std::path::Path) -> Option<HashSet<String>> {
         .filename(path)
         .read_only(true);
     let pool = sqlx::SqlitePool::connect_with(opts).await.ok()?;
-    let rows: Vec<(Option<String>,)> = sqlx::query_as(
-        "SELECT json_extract(data, '$.accountId') FROM auth_credentials \
-         WHERE provider = ? AND disabled_cause IS NULL",
+    let rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT json_extract(data, '$.accountId'), json_extract(data, '$.email') \
+         FROM auth_credentials WHERE provider = ? AND disabled_cause IS NULL",
     )
     .bind(OMP_PROVIDER)
     .fetch_all(&pool)
     .await
     .ok()?;
     pool.close().await;
-    Some(rows.into_iter().filter_map(|(a,)| a).collect())
+    Some(
+        rows.into_iter()
+            .filter_map(|(account, email)| Some(Login::new(account?, email)))
+            .collect(),
+    )
 }
 
-/// Disable omp's login for one ChatGPT account, as omp's own logout does:
-/// the row stays, marked with why. The other accounts' logins are untouched.
-async fn disable_omp_login(account_id: &str) -> Result<u64, String> {
-    disable_in(&agent_db(), account_id).await
+/// Disable omp's login for one ChatGPT sign-in, as omp's own logout does:
+/// the row stays, marked with why. The other accounts' logins are untouched,
+/// another seat of the same workspace included.
+async fn disable_omp_login(login: &Login) -> Result<u64, String> {
+    disable_in(&agent_db(), login).await
 }
 
-async fn disable_in(path: &std::path::Path, account_id: &str) -> Result<u64, String> {
+async fn disable_in(path: &std::path::Path, login: &Login) -> Result<u64, String> {
     if !path.is_file() {
         return Ok(0);
     }
@@ -208,11 +261,14 @@ async fn disable_in(path: &std::path::Path, account_id: &str) -> Result<u64, Str
     let done = sqlx::query(
         "UPDATE auth_credentials SET disabled_cause = 'removed in the harness', \
          updated_at = CAST(strftime('%s','now') AS INTEGER) \
-         WHERE provider = ? AND disabled_cause IS NULL \
-         AND json_extract(data, '$.accountId') = ?",
+         WHERE provider = ?3 AND disabled_cause IS NULL \
+         AND json_extract(data, '$.accountId') = ?1 \
+         AND (?2 IS NULL OR json_extract(data, '$.email') IS NULL \
+              OR lower(trim(json_extract(data, '$.email'))) = ?2)",
     )
+    .bind(&login.account_id)
+    .bind(&login.email)
     .bind(OMP_PROVIDER)
-    .bind(account_id)
     .execute(&pool)
     .await
     .map_err(|e| format!("agent.db update: {e}"))?;
@@ -237,15 +293,14 @@ pub(crate) async fn list(store: &CredentialStore) -> Vec<CodexAccount> {
         if tokens(&fields).is_none() && !named {
             continue;
         }
-        out.push(account_from(id, &fields, active.as_ref()));
+        out.push(account_from(id, &fields, active.as_deref()));
     }
     out
 }
 
-/// The credential row a sign-in as `account_id` belongs in: the account
-/// already on record for it, else the first row while it is empty, else a
-/// new one.
-pub(crate) async fn row_for_sign_in(store: &CredentialStore, account_id: &str) -> String {
+/// The credential row a sign-in belongs in: the account already on record
+/// for it, else the first row while it is empty, else a new one.
+pub(crate) async fn row_for_sign_in(store: &CredentialStore, login: &Login) -> String {
     let keys = store.list_configured().await.unwrap_or_default();
     let mut first_free = true;
     for key in keys {
@@ -253,7 +308,7 @@ pub(crate) async fn row_for_sign_in(store: &CredentialStore, account_id: &str) -
             continue;
         }
         let fields = store.get(&key).await.ok().flatten().unwrap_or_default();
-        if account_id_of(&fields).as_deref() == Some(account_id) {
+        if Login::of(&fields).is_some_and(|l| l.same(login)) {
             return key;
         }
         if key == KEY && tokens(&fields).is_some() {
@@ -329,11 +384,11 @@ pub async fn delete_account(
     let fields = store.get(&key).await.ok().flatten().unwrap_or_default();
     // Disable omp's login first: if that fails, the record stays and the
     // account still shows, rather than a login running on that nothing lists.
-    let note = match (account_id_of(&fields), external_broker()) {
+    let note = match (Login::of(&fields), external_broker()) {
         (Some(_), Some(url)) => Some(format!(
             "Removed here. Its login is kept by the auth broker at {url}; remove it there."
         )),
-        (Some(account), None) => match disable_omp_login(&account).await {
+        (Some(login), None) => match disable_omp_login(&login).await {
             Ok(_) => None,
             Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
         },
@@ -367,6 +422,20 @@ mod tests {
             .to_string()
     }
 
+    /// A stored sign-in whose id token names `email`.
+    fn auth_json_for(account: &str, email: &str) -> String {
+        use base64::Engine as _;
+        let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(json!({ "email": email }).to_string());
+        json!({ "tokens": { "account_id": account, "access_token": "a", "refresh_token": "r",
+            "id_token": format!("h.{claims}.s") } })
+        .to_string()
+    }
+
+    fn login(account: &str, email: Option<&str>) -> Login {
+        Login::new(account, email.map(str::to_string))
+    }
+
     #[test]
     fn keys_and_ids_round_trip() {
         assert_eq!(key_for(DEFAULT_ID), "codex");
@@ -380,10 +449,9 @@ mod tests {
     #[test]
     fn connected_follows_omp_when_omp_can_be_read() {
         let fields = BTreeMap::from([("auth_json".to_string(), auth_json("acct-1"))]);
-        let live = HashSet::from(["acct-1".to_string()]);
-        let gone = HashSet::new();
+        let live = [login("acct-1", None)];
         assert!(account_from("default".into(), &fields, Some(&live)).connected);
-        assert!(!account_from("default".into(), &fields, Some(&gone)).connected);
+        assert!(!account_from("default".into(), &fields, Some(&[])).connected);
         // Without omp's view, tokens on record count.
         assert!(account_from("default".into(), &fields, None).connected);
     }
@@ -406,7 +474,7 @@ mod tests {
 
     /// omp's table, with one login per ChatGPT account and one for another
     /// provider.
-    async fn agent_db_with(rows: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+    async fn agent_db_with(rows: &[(&str, &str, Option<&str>)]) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agent.db");
         let opts = sqlx::sqlite::SqliteConnectOptions::new()
@@ -422,12 +490,15 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        for (provider, account) in rows {
+        for (provider, account, email) in rows {
             sqlx::query(
                 "INSERT INTO auth_credentials (provider, credential_type, data) VALUES (?, 'oauth', ?)",
             )
             .bind(provider)
-            .bind(json!({ "access": "a", "refresh": "r", "accountId": account }).to_string())
+            .bind(
+                json!({ "access": "a", "refresh": "r", "accountId": account, "email": email })
+                    .to_string(),
+            )
             .execute(&pool)
             .await
             .unwrap();
@@ -439,22 +510,20 @@ mod tests {
     #[tokio::test]
     async fn removing_one_account_leaves_the_other_logins() {
         let (_dir, path) = agent_db_with(&[
-            ("openai-codex", "acct-1"),
-            ("openai-codex", "acct-2"),
-            ("kimi-code", "acct-1"),
+            ("openai-codex", "acct-1", None),
+            ("openai-codex", "acct-2", None),
+            ("kimi-code", "acct-1", None),
         ])
         .await;
         assert_eq!(
             active_in(&path).await.unwrap(),
-            HashSet::from(["acct-1".to_string(), "acct-2".to_string()])
+            vec![login("acct-1", None), login("acct-2", None)]
         );
-        assert_eq!(disable_in(&path, "acct-1").await.unwrap(), 1);
-        assert_eq!(
-            active_in(&path).await.unwrap(),
-            HashSet::from(["acct-2".to_string()])
-        );
+        let first = login("acct-1", None);
+        assert_eq!(disable_in(&path, &first).await.unwrap(), 1);
+        assert_eq!(active_in(&path).await.unwrap(), vec![login("acct-2", None)]);
         // Again: nothing left to disable.
-        assert_eq!(disable_in(&path, "acct-1").await.unwrap(), 0);
+        assert_eq!(disable_in(&path, &first).await.unwrap(), 0);
         // The Kimi login with the same id is another provider's: untouched.
         let pool = sqlx::SqlitePool::connect_with(
             sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
@@ -475,7 +544,34 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("agent.db");
         assert!(active_in(&missing).await.is_none());
-        assert_eq!(disable_in(&missing, "x").await.unwrap(), 0);
+        assert_eq!(disable_in(&missing, &login("x", None)).await.unwrap(), 0);
+    }
+
+    /// Two seats of one Team workspace carry the same account id.
+    #[tokio::test]
+    async fn seats_of_one_workspace_are_separate_accounts() {
+        let one = BTreeMap::from([("auth_json".to_string(), auth_json_for("ws", "One@x.com"))]);
+        let two = BTreeMap::from([("auth_json".to_string(), auth_json_for("ws", "two@x.com"))]);
+        let (a, b) = (Login::of(&one).unwrap(), Login::of(&two).unwrap());
+        assert_eq!(a.email.as_deref(), Some("one@x.com"));
+        assert!(!a.same(&b));
+        assert!(a.same(&login("ws", Some(" ONE@x.com"))));
+        // A record without an email goes by the account id.
+        assert!(a.same(&login("ws", None)));
+        assert!(!a.same(&login("other", Some("one@x.com"))));
+
+        let (_dir, path) = agent_db_with(&[
+            ("openai-codex", "ws", Some("one@x.com")),
+            ("openai-codex", "ws", Some("two@x.com")),
+        ])
+        .await;
+        let active = active_in(&path).await.unwrap();
+        assert!(account_from("default".into(), &one, Some(&active)).connected);
+        assert_eq!(disable_in(&path, &a).await.unwrap(), 1);
+        let active = active_in(&path).await.unwrap();
+        assert_eq!(active, vec![b]);
+        assert!(!account_from("default".into(), &one, Some(&active)).connected);
+        assert!(account_from("ab12".into(), &two, Some(&active)).connected);
     }
 
     #[test]
